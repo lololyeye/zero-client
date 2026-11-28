@@ -1,0 +1,14 @@
+{
+  "summary": "A new look for ZERO's settings, in frosted glass like Discord's own, and no more passkey window popping up when you sign in.",
+  "changes": [
+    "Settings redesigned to match Discord: its colors, sizes and toggles, in frosted glass over a blurred view of your Discord.",
+    "Smoother settings: the selection slides between sections, pages fade in and cards react to the pointer."
+  ],
+  "improvements": [
+    "Signing in no longer opens the passkey or security key window by itself. Click the passkey button when you want it; password and two-factor sign-in are unchanged. You can turn this off in Settings > General.",
+    "ZERO loads its plugins, images and plugin data at the same time when it starts."
+  ],
+  "fixes": [
+    "Settings > General said \"on Windows\" on Linux too."
+  ]
+}

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { createThemeController, type ApplyPayload } from './controller';
 import { createLauncher } from './launcher';
 import { zeroRuntime } from './runtime';
+import { passkeyOnClick } from './passkey';
 import { zeroMediaStats } from './mediastats';
 import { customActivity, type SettingValue } from '../shared/builtins';
 import { isDataPlugin, MAX_DOC_CHARS } from '../shared/pluginData';
@@ -34,6 +35,12 @@ try {
     },
   });
 } catch { /* older runtime: sharing still works, without the echo filter */ }
+
+// Sign-in: no passkey / security key window popping up by itself (see passkey.ts). The main process passes the
+// setting as a start argument, so it is in place before Discord's own scripts run.
+if (process.argv.includes('--zero-passkey=click')) {
+  try { contextBridge.executeInMainWorld({ func: passkeyOnClick }); } catch { /* the prompt behaves as before */ }
+}
 
 // Built-in plugins (Settings > Plugins). The runtime gets only the enabled plugins as a JSON string event and can
 // only ask for a reload; see runtime.ts. Nothing runs while every plugin is off.

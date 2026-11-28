@@ -380,7 +380,7 @@ sect('appearance', 'Appearance', 'Appearance', 'quick accent typography font siz
       row('Message spacing', 'Space between messages and groups.', range(t.shape.spacing, 0.5, 2, 0.05, (v) => edit(() => (t.shape.spacing = v)), (v) => v.toFixed(2) + '×'))),
     h('h2', {}, 'Text'),
     rows(
-      row('Font', 'Any font installed on Windows. Separate fallbacks with commas.', h('input', { class: 'text', value: t.type.fontFamily, spellcheck: false, onchange: (e: Event) => edit(() => (t.type.fontFamily = (e.target as HTMLInputElement).value)) })),
+      row('Font', `Any font installed on ${OS_NAME[osOf()]}. Separate fallbacks with commas.`, h('input', { class: 'text', value: t.type.fontFamily, spellcheck: false, onchange: (e: Event) => edit(() => (t.type.fontFamily = (e.target as HTMLInputElement).value)) })),
       row('Message size', '', range(t.type.fontSize, 11, 24, 1, (v) => edit(() => (t.type.fontSize = v)), (v) => v + 'px')),
       row('Message weight', '', range(t.type.fontWeight, 300, 700, 100, (v) => edit(() => (t.type.fontWeight = v)))),
       row('Names & headings weight', '', range(t.type.headingWeight, 400, 900, 100, (v) => edit(() => (t.type.headingWeight = v))))),
@@ -642,12 +642,13 @@ function stopPerf() { if (perfTimer) { window.clearInterval(perfTimer); perfTime
 sect('general', 'General', 'Client', 'tray minimize startup hardware acceleration branch canary ptb reload updates', () => {
   const g = state.config.general;
   const set = (p: Partial<Config['general']>) => call('general:set', p);
-  return page('General', 'How ZERO starts and behaves on Windows.',
+  return page('General', `How ZERO starts and behaves on ${OS_NAME[osOf()]}.`,
     rows(
       row('Minimize to tray', 'Closing the window keeps ZERO running in the tray. Applies after restart.', toggle(g.minimizeToTray, (v) => set({ minimizeToTray: v }), 'Minimize to tray')),
       row('Start minimized', 'Open without showing the window.', toggle(g.startMinimized, (v) => set({ startMinimized: v }), 'Start minimized')),
       row('Hardware acceleration', 'Uses the GPU for rendering, video and screen share. Turn off only if you see glitches. Applies after restart.', toggle(g.hardwareAcceleration, (v) => set({ hardwareAcceleration: v }), 'Hardware acceleration')),
       row('Discord version', 'Which Discord web release to load. Applies after restart.', seg(g.discordBranch, [['stable', 'Stable'], ['ptb', 'PTB'], ['canary', 'Canary']], (v) => void set({ discordBranch: v }))),
+      row('Passkey only when I click', 'Discord’s sign-in page asks for a passkey or a security key as soon as it opens. With this on, it waits until you click the passkey button. Signing in with your password and two-factor code is unchanged. Applies after restart.', toggle(g.passkeyOnClick, (v) => set({ passkeyOnClick: v }), 'Passkey only when I click')),
       row('Check for updates', 'Asks GitHub whether a newer ZERO exists. Nothing about you is sent.', toggle(g.checkUpdates, (v) => set({ checkUpdates: v }), 'Check for updates')),
       g.checkUpdates ? row('Check again while open', 'Besides the check at startup.', seg(String(g.updateIntervalHours), [['0', 'Never'], ['1', 'Every hour'], ['6', 'Every 6 h'], ['24', 'Daily']], (v) => void set({ updateIntervalHours: Number(v) as Config['general']['updateIntervalHours'] }))) : null,
       row('Reload Discord', 'Reloads the Discord page. You stay signed in.', btn('Reload', () => call('discord:reload'), 'sm'))));
@@ -863,7 +864,8 @@ function updateCard(u: UpdateState | null): HTMLElement {
 const match = (s: Section, q: string) => !q || (s.title + ' ' + s.group + ' ' + s.terms).toLowerCase().includes(q);
 
 function buildNav() {
-  const nav = $('#nav'); nav.replaceChildren();
+  const nav = $('#nav'); nav.replaceChildren(h('span', { id: 'nav-ind', 'aria-hidden': 'true' }));
+  nav.classList.add('has-ind');
   let group: string | null = null;
   for (const s of sections) {
     if (s.group !== group) {
@@ -886,6 +888,21 @@ function filterNav(): Section[] {
 
 function markNav() {
   document.querySelectorAll<HTMLElement>('#nav .nav-item').forEach((el) => el.setAttribute('aria-current', String(el.dataset.id === current)));
+  moveIndicator();
+}
+
+/** The selection slides from one menu item to the next instead of jumping. The first placement is instant. */
+let indPlaced = false;
+function moveIndicator() {
+  const ind = document.getElementById('nav-ind');
+  const el = document.querySelector<HTMLElement>(`#nav .nav-item[data-id="${current}"]`);
+  if (!ind) return;
+  if (!el || el.hidden) { ind.classList.remove('on'); return; }
+  ind.classList.toggle('instant', !indPlaced);
+  ind.style.transform = `translateY(${el.offsetTop}px)`;
+  ind.style.height = `${el.offsetHeight}px`;
+  ind.classList.add('on');
+  if (!indPlaced) { indPlaced = true; requestAnimationFrame(() => ind.classList.remove('instant')); }
 }
 
 function updateFoot() {
@@ -909,7 +926,7 @@ function render(animate = false) {
   if (!visible.length) {
     const q = ($('#search') as HTMLInputElement).value.trim();
     main.replaceChildren(h('section', { class: 'page enter' }, h('div', { class: 'empty' }, `Nothing matches “${q}”.`)));
-    shown = null;
+    shown = null; moveIndicator();
     return;
   }
   if (!visible.some((s) => s.id === current)) current = visible[0]!.id;
@@ -991,5 +1008,11 @@ async function boot() {
   });
   buildNav();
   render(true);
+  // Glass: a blurred snapshot of the Discord window behind the panels (taken by ZERO when settings opened).
+  void window.zero.invoke('settings:backdrop').then((r) => {
+    if (!r.ok || typeof r.data !== 'string' || !r.data.startsWith('data:image/jpeg;base64,')) return;
+    document.documentElement.style.setProperty('--backdrop', `url("${r.data}")`);
+    document.documentElement.classList.add('has-backdrop');
+  });
 }
 void boot();

@@ -168,9 +168,9 @@ const theme = {
 };
 
 async function refreshMissingImages() {
-  const missing = new Set<string>();
-  for (const id of referencedImages(config)) if (!(await images.resolve(id))) missing.add(id);
-  theme.missing = missing;
+  const ids = [...referencedImages(config)];
+  const found = await Promise.all(ids.map((id) => images.resolve(id)));
+  theme.missing = new Set(ids.filter((_, i) => !found[i]));
 }
 
 function payload() {
@@ -439,6 +439,8 @@ function createDiscordWindow() {
       preload: path.join(__dirname, '..', 'preload', 'discord.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true,
       backgroundThrottling: perf.backgroundThrottle,
+      // read by the Discord preload before the page runs (preload/discord.ts: passkey prompt)
+      additionalArguments: [`--zero-passkey=${config.general.passkeyOnClick ? 'click' : 'auto'}`],
     },
   });
   discordWin = win;
@@ -534,6 +536,7 @@ function fitSettings() {
   settingsView.setBounds({ x: 0, y: 0, width: width!, height: height! });
 }
 
+let backdrop: Promise<string | null> | null = null;
 function openSettings() {
   const win = discordWin;
   if (!win || win.isDestroyed()) return;
@@ -543,6 +546,10 @@ function openSettings() {
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'settings.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
   settingsView = view;
+  // Glass backdrop: a small, blurred-later snapshot of the Discord page, kept in memory only while settings are open.
+  backdrop = win.webContents.capturePage()
+    .then((img) => (img.isEmpty() ? null : `data:image/jpeg;base64,${img.resize({ width: 480, quality: 'good' }).toJPEG(70).toString('base64')}`))
+    .catch(() => null);
   view.setBackgroundColor('#00000000'); // the page fades in over Discord
   guardNavigation(view.webContents);
   view.webContents.on('before-input-event', (e, input) => {
@@ -561,6 +568,7 @@ function closeSettings() {
   const view = settingsView;
   if (!view) return;
   settingsView = null;
+  backdrop = null;
   if (discordWin && !discordWin.isDestroyed()) { discordWin.contentView.removeChildView(view); discordWin.webContents.focus(); }
   if (!view.webContents.isDestroyed()) view.webContents.close(); // frees the settings renderer
 }
@@ -670,6 +678,7 @@ function registerIpc() {
     });
 
   handle('state:get', () => publicState());
+  handle('settings:backdrop', () => backdrop);
   handle('settings:close', () => { setImmediate(closeSettings); });
   handle('update:check', async () => (updater ? updater.check(true) : null));
   handle('update:open', () => { startUpdate(); });
@@ -880,12 +889,11 @@ async function main() {
   });
   hardenSession(session.defaultSession);
   applySpellcheck();
-  await reloadPlugins();
-  await refreshMissingImages();
+  // Three independent disk reads before the window opens: run them together instead of one after the other.
+  pluginData = new PluginDataStore(userData(), (err) => log.error('plugin data save failed', err));
+  await Promise.all([reloadPlugins(), refreshMissingImages(), pluginData.load()]);
   if (theme.missing.size) log.warn(`missing background image(s): ${[...theme.missing].join(', ')}`);
   theme.css = composeDiscordCss(config, plugins.css.values(), theme.missing);
-  pluginData = new PluginDataStore(userData(), (err) => log.error('plugin data save failed', err));
-  await pluginData.load();
   downloads.attach(session.defaultSession, (wc) => wc === discordWin?.webContents || sidePanel.owns(wc));
   registerIpc();
   if (config.general.minimizeToTray) createTray();

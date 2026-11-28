@@ -43,7 +43,9 @@ export const PERF_PRESETS: Record<Exclude<PerfProfile, 'custom'>, PerfOptions> =
 
 export interface Config {
   version: number;
-  general: { minimizeToTray: boolean; startMinimized: boolean; hardwareAcceleration: boolean; discordBranch: 'stable' | 'ptb' | 'canary'; checkUpdates: boolean; updateIntervalHours: 0 | 1 | 6 | 24; introSeen: boolean };
+  general: { minimizeToTray: boolean; startMinimized: boolean; hardwareAcceleration: boolean; discordBranch: 'stable' | 'ptb' | 'canary'; checkUpdates: boolean; updateIntervalHours: 0 | 1 | 6 | 24; introSeen: boolean;
+    /** Passkeys and security keys are asked for only after a click, never automatically when the sign-in page opens. */
+    passkeyOnClick: boolean };
   activeThemeId: string;
   themes: Record<string, Theme>;
   activeLayoutId: string;
@@ -75,7 +77,7 @@ export const DEFAULT_LAYOUTS: LayoutProfile[] = [
 export function defaultConfig(): Config {
   return {
     version: CONFIG_VERSION,
-    general: { minimizeToTray: false, startMinimized: false, hardwareAcceleration: true, discordBranch: 'stable', checkUpdates: true, updateIntervalHours: 6, introSeen: false },
+    general: { minimizeToTray: false, startMinimized: false, hardwareAcceleration: true, discordBranch: 'stable', checkUpdates: true, updateIntervalHours: 6, introSeen: false, passkeyOnClick: true },
     activeThemeId: DEFAULT_THEME.id,
     themes: Object.fromEntries(PRESETS.map((t) => [t.id, t])),
     activeLayoutId: 'daily',
@@ -176,6 +178,7 @@ export function sanitizeConfig(c: any): Config {
       checkUpdates: bool(c.general?.checkUpdates, true),
       updateIntervalHours: [0, 1, 6, 24].includes(c.general?.updateIntervalHours) ? c.general.updateIntervalHours : 6,
       introSeen: bool(c.general?.introSeen, false),
+      passkeyOnClick: bool(c.general?.passkeyOnClick, true),
     },
     themes,
     activeThemeId: typeof c.activeThemeId === 'string' && themes[c.activeThemeId] ? c.activeThemeId : d.activeThemeId,
