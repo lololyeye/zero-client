@@ -15,7 +15,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
  * maintainer's machine. Each package is checked against the size and SHA-512 written in the signed manifest
  * before it is used, and the boot loader checks the app package again on every start.
  */
-export const REPO = 'lololyeye/zero-client';
+export const REPO = 'zero1fi/zero-client';
 export const FEED_URL = `https://github.com/${REPO}/releases/latest/download/zero-update.json`;
 export const MAX_MANIFEST_BYTES = 128 * 1024;
 export const RELEASES_URL = `https://github.com/${REPO}/releases/latest`;

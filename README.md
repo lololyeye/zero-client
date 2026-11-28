@@ -5,13 +5,13 @@
 <p align="center">A themeable, lightweight desktop client for Discord on Windows and Linux.<br>
 Custom themes and backgrounds that actually apply everywhere, with no restart needed.</p>
 
-<p align="center"><a href="https://github.com/lololyeye/zero-client/releases/latest"><b>Download for Windows</b></a> · <a href="docs/LINUX.md"><b>Linux (Mint, Ubuntu, Fedora, AppImage)</b></a></p>
+<p align="center"><a href="https://github.com/zero1fi/zero-client/releases/latest"><b>Download for Windows</b></a> · <a href="docs/LINUX.md"><b>Linux (Mint, Ubuntu, Fedora, AppImage)</b></a></p>
 
 ---
 
 ## Install
 
-1. Download `ZERO-Setup-x.y.z.exe` from the [latest release](https://github.com/lololyeye/zero-client/releases/latest).
+1. Download `ZERO-Setup-x.y.z.exe` from the [latest release](https://github.com/zero1fi/zero-client/releases/latest).
 2. Run it and choose where to install.
 3. Sign in to Discord as usual. ZERO loads Discord's official web app.
 4. Open ZERO's settings with the **ZERO button** at the bottom left, next to Discord's settings gear (or press `Ctrl+,`). They open inside the window, like Discord's own settings. `Esc` closes them.
@@ -62,4 +62,4 @@ Docs: [architecture](docs/ARCHITECTURE.md) · [Linux](docs/LINUX.md) · [verific
 
 ## License
 
-MIT © lololyeye
+MIT © zero1fi

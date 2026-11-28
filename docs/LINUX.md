@@ -8,7 +8,7 @@ ZERO runs natively on Linux (x86_64). It is built and tested first for **Linux M
 
 ### Linux Mint, Ubuntu, Debian, Pop!_OS, Zorin: the .deb (recommended)
 
-1. Download `ZERO-x.y.z-amd64.deb` from the [latest release](https://github.com/lololyeye/zero-client/releases/latest).
+1. Download `ZERO-x.y.z-amd64.deb` from the [latest release](https://github.com/zero1fi/zero-client/releases/latest).
 2. Double-click it. Linux Mint opens it in **Package Installer**. Click **Install package** and enter your password.
    Or in a terminal: `sudo apt install ./ZERO-x.y.z-amd64.deb`
 3. Start ZERO from the menu (**Internet → ZERO**) or run `zero`.

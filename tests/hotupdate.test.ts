@@ -68,7 +68,7 @@ describe('update plan', () => {
   });
   it('downloads from the release of that version, or a local test feed only', () => {
     const x = m();
-    expect(packageUrl(x, x.app!, null)).toBe('https://github.com/lololyeye/zero-client/releases/download/v0.6.0/ZERO-app-0.6.0.asar');
+    expect(packageUrl(x, x.app!, null)).toBe('https://github.com/zero1fi/zero-client/releases/download/v0.6.0/ZERO-app-0.6.0.asar');
     expect(packageUrl(x, x.app!, 'http://127.0.0.1:8123/feed/')).toBe('http://127.0.0.1:8123/feed/ZERO-app-0.6.0.asar');
     expect(testFeed('http://127.0.0.1:8123/')).toBe('http://127.0.0.1:8123/');
     for (const bad of ['https://evil.com/', 'http://localhost:1/', 'http://127.0.0.1:1/x', 'http://a@127.0.0.1/', 'file:///C:/', 7]) expect(testFeed(bad)).toBeNull();

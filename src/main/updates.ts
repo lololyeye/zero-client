@@ -4,7 +4,7 @@
 import { compareVersions, type FullTarget, type ReleaseNotes, type UpdateKind } from '../shared/hotUpdate';
 
 export { compareVersions, REPO } from '../shared/hotUpdate';
-export const RELEASES_PAGE = 'https://github.com/lololyeye/zero-client/releases/latest';
+export const RELEASES_PAGE = 'https://github.com/zero1fi/zero-client/releases/latest';
 
 /** handoff: a verified Linux package was opened in the system's package installer; the user finishes there. */
 export type UpdatePhase = 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'verifying' | 'installing' | 'handoff' | 'error' | 'unsupported';

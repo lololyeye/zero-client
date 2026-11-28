@@ -57,7 +57,7 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "lololyeye",
+      "owner": "zero1fi",
       "repo": "zero-client"
     },
     "linux": {
@@ -71,8 +71,8 @@
       "category": "Network;InstantMessaging;Chat",
       "synopsis": "Personalized, performance-focused client for Discord",
       "description": "ZERO loads the official Discord web app with themes, layouts, performance profiles and built-in plugins. It never reads your login token or automates your account.",
-      "maintainer": "lololyeye <f3908770@gmail.com>",
-      "vendor": "lololyeye",
+      "maintainer": "zero1fi <f3908770@gmail.com>",
+      "vendor": "zero1fi",
       "desktop": {
         "entry": {
           "Name": "ZERO",
@@ -131,10 +131,10 @@
       ]
     }
   },
-  "author": "lololyeye",
+  "author": "zero1fi",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lololyeye/zero-client.git"
+    "url": "https://github.com/zero1fi/zero-client.git"
   },
-  "homepage": "https://github.com/lololyeye/zero-client"
+  "homepage": "https://github.com/zero1fi/zero-client"
 }
