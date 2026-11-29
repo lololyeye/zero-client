@@ -173,8 +173,14 @@ async function refreshMissingImages() {
   theme.missing = new Set(ids.filter((_, i) => !found[i]));
 }
 
+/**
+ * True while Discord has a call or a stream (watched or shared) going. Throttling and the animation pause are then
+ * off, like in the official app: Chromium slowing a hidden window can freeze a stream (black until you rejoin).
+ */
+let mediaActive = false;
+
 function payload() {
-  return { css: theme.css, pauseWhenUnfocused: resolvePerf(config).pauseWhenUnfocused };
+  return { css: theme.css, pauseWhenUnfocused: resolvePerf(config).pauseWhenUnfocused && !mediaActive };
 }
 
 /** Recompile (cheap, pure) and push to the Discord renderer. Never waits on the page, so it cannot stall. */
@@ -197,7 +203,7 @@ function applySpellcheck() {
 /** Live: no reload, so a call or stream in progress is never interrupted. */
 function applyThrottle() {
   const wc = discordWin?.webContents;
-  if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(resolvePerf(config).backgroundThrottle);
+  if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(resolvePerf(config).backgroundThrottle && !mediaActive);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -410,6 +416,7 @@ function updateRoute(url: string) {
 
 const picker = createPicker({
   window: () => discordWin,
+  game: () => (pluginOn('gameDetection') ? games?.current?.name ?? null : null),
   // StreamPresets: only while that plugin is on. Presets are written by the picker page through main, never by Discord.
   presets: {
     get: () => {
@@ -611,6 +618,13 @@ function registerIpc() {
   // The ZERO button in Discord's user panel can only ask to open settings and to dismiss the one-time hint.
   ipcMain.on('zero:openSettings', (e) => { if (fromDiscord(e)) openSettings(); });
   // CrashHandler: Discord showed its crash screen. Reload, at most 3 times in 10 minutes.
+  ipcMain.on('zero:media', (e, on: unknown) => {
+    if (!fromDiscord(e) || typeof on !== 'boolean' || on === mediaActive) return;
+    mediaActive = on;
+    log.info(on ? 'call or stream started: Discord is not throttled meanwhile' : 'call or stream ended: performance profile back in effect');
+    applyThrottle();
+    recompileAndPush();
+  });
   ipcMain.on('zero:rtc', (e, id: unknown, detail: unknown) => {
     if (!fromDiscord(e) || typeof id !== 'number' || typeof detail !== 'string') return;
     rtcWaiting.get(id)?.(detail);

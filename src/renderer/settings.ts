@@ -534,9 +534,9 @@ const PERF_INFO: Record<keyof PerfOptions, [string, string]> = {
   backgrounds: ['Background images', 'Your theme’s background images. Each one costs memory (about 15 MB decoded at 2560 px) and GPU work when scrolling.'],
   blur: ['Blur effects', 'Menu blur, glass and background blur. The most GPU-hungry effect: it is redrawn whenever what is behind it moves.'],
   animations: ['Animations', 'ZERO’s and Discord’s transitions. Off makes them instant.'],
-  pauseWhenUnfocused: ['Pause when unfocused', 'Freezes CSS animations while you are in another app (a game on your other screen). Discord already stops GIFs and animated avatars by itself.'],
+  pauseWhenUnfocused: ['Pause when unfocused', 'Freezes CSS animations while you are in another app (a game on your other screen). Discord already stops GIFs and animated avatars by itself. Off by itself during calls and streams.'],
   spellcheck: ['Spellcheck', 'Underlines spelling mistakes while you type. Small cost, only while typing.'],
-  backgroundThrottle: ['Throttle when hidden', 'Lets Chromium slow Discord while it is minimized or covered by a fullscreen game. Calls, streams and notifications keep working.'],
+  backgroundThrottle: ['Throttle when hidden', 'Lets Chromium slow Discord while it is minimized or covered by a fullscreen game. Turned off by itself while you are in a call or watching or sharing a stream, so a stream never freezes.'],
 };
 const PROFILE_NAMES: Record<PerfProfile, string> = { balanced: 'Balanced', performance: 'Performance', lowResource: 'Low Resource', custom: 'Custom' };
 
@@ -709,10 +709,15 @@ function builtinCard(d: BuiltinDef) {
   const sw = off
     ? toggle(false, () => toast(sup.reason ?? `Not available on ${OS_NAME[osOf()]}`), `${d.name} is unavailable`)
     : toggle(st.enabled, (v) => call('builtins:set', d.id, { enabled: v }).then(() => toast(`${d.name} ${v ? 'enabled' : 'disabled'}`)), `Enable ${d.name}`);
+  // Discord's web app sees no running games: these plugins only have something to work with once GameDetection is on.
+  const needsGames = NEEDS_GAMES.has(d.id) && st.enabled && !state.config.builtins.gameDetection?.enabled;
   return h('div', { class: 'bp-card' + (st.enabled && !off ? ' on' : '') },
     h('div', { class: 'bp-head' }, h('b', {}, d.name, badge), gear, sw),
-    h('p', { class: 'bp-desc', title: d.description }, d.description));
+    h('p', { class: 'bp-desc', title: d.description }, d.description),
+    needsGames ? h('div', { class: 'bp-needs' }, h('span', {}, 'No game will show up: Discord’s web app cannot see your games. GameDetection finds them.'),
+      h('button', { class: 'btn sm primary', onclick: () => call('builtins:set', 'gameDetection', { enabled: true }).then(() => toast('GameDetection enabled')) }, 'Turn on GameDetection')) : null);
 }
+const NEEDS_GAMES = new Set(['gameActivityToggle', 'autoDndWhilePlaying', 'ignoreActivities']);
 
 function builtinSettings(d: BuiltinDef) {
   const cur = { ...state.config.builtins[d.id]?.settings } as Record<string, SettingValue>;

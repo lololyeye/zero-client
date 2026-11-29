@@ -1,7 +1,7 @@
 interface Source { id: string; name: string; kind: 'screen' | 'window'; thumb: string; icon: string | null }
 interface Preset { id: string; name: string; kind: 'screen' | 'window'; source: string; audio: boolean }
 interface Presets { presets: Preset[]; last: Omit<Preset, 'id' | 'name'> | null; hardwareEncode: boolean }
-interface Payload { audioRequested: boolean; audioUnavailable?: boolean; sources: Source[]; presets: Presets | null }
+interface Payload { audioRequested: boolean; audioUnavailable?: boolean; sources: Source[]; presets: Presets | null; game?: string | null }
 declare global {
   interface Window {
     picker: {
@@ -43,6 +43,7 @@ function render() {
     if (s.icon) { const ic = document.createElement('img'); ic.src = s.icon; ic.alt = ''; name.append(ic); }
     const label = document.createElement('span'); label.textContent = s.name; label.title = s.name; // window titles are untrusted text
     name.append(label);
+    if (s.id === data.game) { const tag = document.createElement('em'); tag.className = 'playing'; tag.textContent = 'Playing'; name.append(tag); }
     b.append(img, name);
     b.addEventListener('click', () => { selected = s.id; render(); go.focus(); });
     b.addEventListener('dblclick', () => { selected = s.id; answer(s.id); });
@@ -120,7 +121,10 @@ void window.picker.load().then((p) => {
   selected = p.sources.find((s) => s.kind === 'screen')?.id ?? p.sources[0]?.id ?? null;
   // StreamPresets: start where you left off (same source, same sound choice)
   const last = p.presets?.last ? findSource(p.presets.last) : null;
-  if (last && p.presets?.last) { audio.checked = p.presets.last.audio; selectSource(last); }
+  const game = p.game ? p.sources.find((s) => s.id === p.game) : undefined;
+  // the game you are playing comes first; otherwise StreamPresets' last choice
+  if (game) selectSource(game);
+  else if (last && p.presets?.last) { audio.checked = p.presets.last.audio; selectSource(last); }
   renderPresets();
   render();
 }).catch(() => { grid.replaceChildren(Object.assign(document.createElement('div'), { className: 'note', textContent: 'Could not list your screens.' })); });

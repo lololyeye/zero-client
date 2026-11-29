@@ -15,6 +15,18 @@ export function chromeUserAgent(chromeVersion: string, platform = 'Windows NT 10
 export interface PickerSource { id: string; name: string; kind: 'screen' | 'window'; thumb: string; icon: string | null }
 export interface PickerChoice { id: string; name: string; audio: boolean }
 
+/**
+ * The window of the game being played (GameDetection), so the picker can put it first and select it. Matched by
+ * window title, since capture sources carry no process: the exact name first, then a title containing it.
+ */
+export function gameSource(sources: readonly { id: string; name: string; kind: string }[], game: string | null): string | null {
+  const want = game?.trim().toLowerCase();
+  if (!want || want.length < 3) return null;
+  const windows = sources.filter((s) => s.kind === 'window');
+  const norm = (n: string) => n.trim().toLowerCase();
+  return (windows.find((s) => norm(s.name) === want) ?? windows.find((s) => norm(s.name).includes(want)))?.id ?? null;
+}
+
 /** Only sources the picker actually listed can be chosen; everything else is rejected. */
 export function resolveChoice(listed: ReadonlyMap<string, string>, id: unknown, audio: unknown, audioRequested: boolean): PickerChoice | null {
   if (typeof id !== 'string' || !listed.has(id)) return null;
@@ -26,6 +38,8 @@ interface PickerDeps {
   preload: string;
   page: string;
   guard(wc: WebContents): void;
+  /** Name of the game GameDetection sees running, or null. */
+  game?(): string | null;
   /** StreamPresets: null while the plugin is off. */
   presets?: {
     get(): { presets: StreamPreset[]; last: PluginData['streamPresets']['last']; hardwareEncode: boolean } | null;
@@ -65,7 +79,9 @@ export function createPicker(deps: PickerDeps) {
         icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
       }));
     listed = new Map(out.map((s) => [s.id, s.name]));
-    return { audioRequested, audioUnavailable, sources: out, presets: deps.presets?.get() ?? null };
+    const game = gameSource(out, deps.game?.() ?? null);
+    if (game) out.sort((a, b) => Number(b.id === game) - Number(a.id === game));
+    return { audioRequested, audioUnavailable, sources: out, presets: deps.presets?.get() ?? null, game };
   });
   ipcMain.on('picker:choose', (e, id: unknown, audio: unknown) => {
     if (!fromView(e)) return;

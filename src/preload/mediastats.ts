@@ -12,11 +12,41 @@ export function zeroMediaStats(): void {
   if (typeof Orig !== 'function' || W.__zeroMediaStats) return;
   W.__zeroMediaStats = true;
   const pcs = new Set<WeakRef<RTCPeerConnection>>();
+  // In a call or watching / sharing a stream: any connection that is up or coming up. Only this yes/no leaves the
+  // page (zero:media), so ZERO can stop throttling Discord while media plays (a hidden window must not freeze a stream).
+  let live = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const recount = () => {
+    let now = false;
+    for (const ref of pcs) {
+      const pc = ref.deref();
+      if (!pc || pc.connectionState === 'closed') { pcs.delete(ref); continue; }
+      if (pc.connectionState === 'connected' || pc.connectionState === 'connecting' || pc.connectionState === 'new') now = true;
+    }
+    if (now !== live) { live = now; document.dispatchEvent(new CustomEvent('zero:media', { detail: now ? '1' : '0' })); }
+    // close() fires no state event (WebRTC spec), and a dropped connection may only be collected: check again
+    // now and then while a call is up, never otherwise.
+    if (live && !timer) timer = setInterval(recount, 10_000);
+    else if (!live && timer) { clearInterval(timer); timer = undefined; }
+  };
+  const close = Orig.prototype?.close;
+  if (typeof close === 'function') {
+    try {
+      Object.defineProperty(Orig.prototype, 'close', {
+        configurable: true, writable: true,
+        value: function closeConnection(this: RTCPeerConnection) { const r = close.call(this); queueMicrotask(recount); return r; },
+      });
+    } catch { /* the 10 s check still catches it */ }
+  }
   try {
     W.RTCPeerConnection = new Proxy(Orig, {
       construct(target, args, newTarget) {
         const pc = Reflect.construct(target, args, newTarget);
-        try { pcs.add(new WeakRef(pc)); } catch { /* ignore */ }
+        try {
+          pcs.add(new WeakRef(pc));
+          pc.addEventListener('connectionstatechange', recount);
+          queueMicrotask(recount);
+        } catch { /* ignore */ }
         return pc;
       },
     });

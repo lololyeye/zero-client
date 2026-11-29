@@ -67,3 +67,4 @@ footer { display: flex; align-items: center; gap: 16px; padding: 14px 16px 14px 
 .switch input:focus-visible + i { box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--accent); }
 ::-webkit-scrollbar { width: 12px; } ::-webkit-scrollbar-thumb { background: #34363d; border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 1ms !important; transition-duration: 1ms !important; } }
+.name .playing { flex: none; margin-left: auto; padding: 1px 7px; border-radius: 9px; background: rgba(35,165,90,.2); color: #57d88f; font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
