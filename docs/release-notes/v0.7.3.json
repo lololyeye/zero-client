@@ -1,0 +1,11 @@
+{
+  "summary": "Streams stay live when you switch windows, and games are easier to show and to share.",
+  "changes": [],
+  "improvements": [
+    "Plugins that need GameDetection (GameActivityToggle, AutoDNDWhilePlaying, IgnoreActivities) now say so when it is off, with a button to turn it on. Without it, ZERO cannot see the game you play, so no activity shows.",
+    "Screen share: the window of the game you are playing comes first, tagged \"Playing\", and is already selected."
+  ],
+  "fixes": [
+    "A stream you watch no longer turns black when you switch to another window and come back. During a call or a stream, ZERO no longer slows Discord down while it is hidden or unfocused; this comes back when you hang up."
+  ]
+}
