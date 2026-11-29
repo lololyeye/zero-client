@@ -143,7 +143,7 @@ export function zeroRuntime(): void {
     deferred = false; schedule();
   });
   // Changes inside ZERO's own elements (the call timer ticking every second...) must not re-run every DOM task.
-  const OWN = '.zero-calltimer,.zero-pi,.zero-edit,.zero-menu,.zero-gat,.zero-ui,.zero-hubbtn,.zero-splitbtn';
+  const OWN = '.zero-calltimer,.zero-pi,.zero-edit,.zero-menu,.zero-gat,.zero-ui,.zero-hubbtn,.zero-splitbtn,[class*="zero-"]';
   const own = (n: Node): boolean => !!(n.nodeType === 1 ? (n as Element) : n.parentElement)?.closest(OWN);
   function onMutations(records: MutationRecord[]): void {
     for (const r of records) if (!own(r.target)) { schedule(); return; }
@@ -730,7 +730,7 @@ export function zeroRuntime(): void {
   let hub: HTMLElement | null = null; let hubTab = ''; let shownTab = '';
   /** the tab on screen is going away (switch, close, plugin off): its live updates and mic test stop */
   const leaveTab = () => { const t = tabs.get(shownTab); shownTab = ''; try { t?.leave?.(); } catch { /* ignore */ } };
-  const TAB_ORDER = ['zeroDashboard', 'messageReminder', 'smartBookmarks', 'quickNotes', 'smartText', 'clipboardManager', 'messageStats', 'downloadManager', 'connectionDoctor', 'voiceAnalytics', 'micStudio'];
+  const TAB_ORDER = ['zeroDashboard', 'messageReminder', 'smartBookmarks', 'quickNotes', 'smartText', 'clipboardManager', 'messageStats', 'downloadManager', 'connectionDoctor', 'voiceAnalytics', 'micStudio', 'serverInfo'];
   const HUB_CSS = [
     '.zero-ui{font-family:var(--font-primary,"gg sans","Segoe UI",sans-serif);color:var(--text-normal,#dbdee1);font-size:14px;line-height:1.35}',
     '.zero-ui input,.zero-ui textarea,.zero-ui select{font:inherit;color:inherit;background:var(--input-background,#1e1f22);border:1px solid var(--border-subtle,rgba(255,255,255,.08));border-radius:6px;padding:7px 9px;outline:none;min-width:0}',
@@ -1622,27 +1622,65 @@ export function zeroRuntime(): void {
     };
   }
 
+  // ---- Discord's own sounds (messages, joins, mute...): one wrapper around HTMLMediaElement.play, shared by
+  // SmartAudioFocus, NotificationVolume and OnePingPerDM. Installed only while one of them is on. Voices and streams
+  // are not played this way and are never touched.
+  const origPlay = HTMLMediaElement.prototype.play;
+  let names: Map<string, string> | null = null;
+  /** Discord's sound files: "/assets/<hash>.mp3" → sound name, from its own sound list. */
+  function soundNames(): Map<string, string> {
+    if (names?.size) return names;
+    names = new Map();
+    const r = wreq(); const mod = bySource('"./message1.mp3":', '"./user_join.mp3":');
+    const map = mod ? /var \w+=(\{[^}]*\})/.exec(mod.source)?.[1] : null;
+    if (!r || !map) return names;
+    try {
+      for (const [file, id] of Object.entries(JSON.parse(map) as Record<string, string>)) {
+        try { const url = r(id); const u = typeof url === 'string' ? url : url?.default; if (typeof u === 'string') names.set(u, file.replace(/^\.\//, '').replace(/\.mp3$/, '')); } catch { /* skip */ }
+      }
+    } catch { /* unknown format: nothing is changed */ }
+    return names;
+  }
+  /** a hook returns 'mute', a volume factor (0..1), or nothing */
+  type SoundHook = (name: string) => 'mute' | number | void;
+  const soundHooks = new Map<string, SoundHook>();
+  let secretRing = false;
+  // Discord may reuse an audio element: the volume it set is remembered, so factors never pile up.
+  const baseVolume = new WeakMap<HTMLMediaElement, { base: number; set: number }>();
+  function zeroPlay(this: HTMLMediaElement): Promise<void> {
+    try {
+      const src = this.currentSrc || this.src;
+      const n = src && src.includes('/assets/') ? soundNames().get(new URL(src, location.href).pathname) : undefined;
+      if (n === 'call_ringing' && secretRing) { // SecretRingToneEnabler: the same ringing, its secret version
+        for (const [url, name] of soundNames()) if (name === 'call_ringing_beat') { this.src = url; break; }
+      }
+      if (n && !/ringing|calling/.test(n)) { // never touch an incoming call
+        let factor = 1;
+        for (const h of soundHooks.values()) {
+          let r: 'mute' | number | void;
+          try { r = h(n); } catch { continue; }
+          if (r === 'mute') return Promise.resolve();
+          if (typeof r === 'number' && Number.isFinite(r)) factor *= Math.max(0, Math.min(1, r));
+        }
+        const known = baseVolume.get(this);
+        const base = known && Math.abs(this.volume - known.set) < 1e-6 ? known.base : this.volume;
+        const v = Math.max(0, Math.min(1, base * factor));
+        this.volume = v;
+        baseVolume.set(this, { base, set: this.volume });
+      }
+    } catch { /* never block a sound because of ZERO */ }
+    return origPlay.call(this);
+  }
+  function soundHook(id: string, fn: SoundHook | null): void {
+    if (fn) soundHooks.set(id, fn); else soundHooks.delete(id);
+    if (soundHooks.size) HTMLMediaElement.prototype.play = zeroPlay;
+    else if (HTMLMediaElement.prototype.play === zeroPlay) HTMLMediaElement.prototype.play = origPlay;
+  }
+
   // ================================================================== SmartAudioFocus
   {
     let s: Settings = {};
-    const origPlay = HTMLMediaElement.prototype.play;
-    let names: Map<string, string> | null = null;
-    /** Discord's sound files: "/assets/<hash>.mp3" → sound name, from its own sound list. */
-    function soundNames(): Map<string, string> {
-      if (names) return names;
-      names = new Map();
-      const r = wreq(); const mod = bySource('"./message1.mp3":', '"./user_join.mp3":');
-      const map = mod ? /var \w+=(\{[^}]*\})/.exec(mod.source)?.[1] : null;
-      if (!r || !map) return names;
-      try {
-        for (const [file, id] of Object.entries(JSON.parse(map) as Record<string, string>)) {
-          try { const url = r(id); const u = typeof url === 'string' ? url : url?.default; if (typeof u === 'string') names.set(u, file.replace(/^\.\//, '').replace(/\.mp3$/, '')); } catch { /* skip */ }
-        }
-      } catch { /* unknown format: nothing is changed */ }
-      return names;
-    }
     const category = (n: string): string | null => {
-      if (/ringing|calling/.test(n)) return null; // never touch an incoming call
       if (/^mention\d$/.test(n)) return 'mentions';
       if (/(^|_)message\d$/.test(n)) return 'messages';
       if (/(user_join|user_leave|user_moved|activity_user_join|activity_user_left)$/.test(n)) return 'voice';
@@ -1656,24 +1694,15 @@ export function zeroRuntime(): void {
       if (s.when === 'game') return !!game || streaming;
       return !!voiceChannel() || streaming;
     };
-    function play(this: HTMLMediaElement): Promise<void> {
-      try {
-        const src = this.currentSrc || this.src;
-        if (src && src.includes('/assets/')) {
-          const n = soundNames().get(new URL(src, location.href).pathname);
-          const cat = n ? category(n) : null;
-          const rule = cat ? s[cat] : null;
-          if (rule && rule !== 'normal' && active()) {
-            if (rule === 'mute') return Promise.resolve();
-            this.volume = Math.max(0, Math.min(1, this.volume * (Number(s.level) || 25) / 100));
-          }
-        }
-      } catch { /* never block a sound because of ZERO */ }
-      return origPlay.call(this);
-    }
+    const hook: SoundHook = (n) => {
+      const cat = category(n);
+      const rule = cat ? s[cat] : null;
+      if (!rule || rule === 'normal' || !active()) return;
+      return rule === 'mute' ? 'mute' : (Number(s.level) || 25) / 100;
+    };
     plugins.smartAudioFocus = {
-      start(next) { s = next; HTMLMediaElement.prototype.play = play; },
-      stop() { if (HTMLMediaElement.prototype.play === play) HTMLMediaElement.prototype.play = origPlay; },
+      start(next) { s = next; soundHook('smartAudioFocus', hook); },
+      stop() { soundHook('smartAudioFocus', null); },
     };
   }
 
@@ -2171,6 +2200,2047 @@ export function zeroRuntime(): void {
     plugins.zeroDashboard = {
       start() { ensureUiCss(); addTab('zeroDashboard', { label: 'Home', render }); },
       stop() { removeTab('zeroDashboard'); },
+    };
+  }
+
+  // ================================================================== ideas from Vencord's catalog, rebuilt for ZERO
+  // Same rules as above: Discord's own stores and actions, only what the user does or sees, never tokens.
+
+  const ownProp = (o: any, k: string) => { try { return !!o && typeof o.__zeroNoSuchKey === 'undefined' && Object.prototype.hasOwnProperty.call(o, k) && typeof o[k] === 'function'; } catch { return false; } };
+  /** Discord's message actions (send, edit, delete, start editing, jump): one plain object, looked up once. */
+  let MA: any = null;
+  function messageActions(): any {
+    if (MA) return MA;
+    eachExport((v) => {
+      if (typeof v === 'object' && ownProp(v, 'sendMessage') && ownProp(v, 'editMessage') && ownProp(v, 'deleteMessage') && ownProp(v, 'startEditMessage')) { MA = v; return true; }
+      return false;
+    });
+    return MA;
+  }
+  function navigate(path: string): void {
+    if (router === undefined) {
+      router = null;
+      eachExport((v) => { if (typeof v === 'function' && v.length >= 1) { try { if (String(v).includes('transitionTo - Transitioning to')) { router = v; return true; } } catch { /* ignore */ } } return false; });
+    }
+    try { if (router) { router(path); return; } } catch { /* fall back below */ }
+    history.pushState(history.state, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  }
+  const fiberFind = (node: Element | null, pick: (p: any) => any, depth = 30): any => {
+    if (!node) return null;
+    const k = Object.keys(node).find((x) => x.startsWith('__reactFiber$'));
+    let f = k ? (node as any)[k] : null;
+    for (let i = 0; i < depth && f; i++, f = f.return) { try { const v = pick(f.memoizedProps); if (v !== null && v !== undefined) return v; } catch { /* ignore */ } }
+    return null;
+  };
+  const userIdOf = (node: Element): string | null => fiberFind(node, (p) => (typeof p?.user?.id === 'string' ? p.user.id : typeof p?.member?.user?.id === 'string' ? p.member.user.id : typeof p?.userId === 'string' ? p.userId : null));
+  const liRef = (li: Element | null): { channelId: string; messageId: string } | null => {
+    const m = li ? /^chat-messages-(\d+)-(\d+)$/.exec(li.id) : null;
+    return m ? { channelId: m[1]!, messageId: m[2]! } : null;
+  };
+  const messageAt = (li: Element | null): any => { const r = liRef(li); return r ? store('MessageStore')?.getMessage?.(r.channelId, r.messageId) ?? null : null; };
+  const selectedChannelId = (): string | null => store('SelectedChannelStore')?.getChannelId?.() ?? null;
+  const guildOf = (channelId: string | null): string | null => (channelId ? store('ChannelStore')?.getChannel?.(channelId)?.guild_id ?? null : null);
+  const nameOf = (u: any, guildId: string | null): string => (guildId ? store('GuildMemberStore')?.getNick?.(guildId, u?.id) : null) ?? u?.globalName ?? u?.global_name ?? u?.username ?? 'Someone';
+  const svgOf = (d: string, size = 16, title?: string): SVGSVGElement => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', String(size)); svg.setAttribute('height', String(size)); svg.setAttribute('aria-hidden', 'true');
+    if (title) { const t = document.createElementNS('http://www.w3.org/2000/svg', 'title'); t.textContent = title; svg.append(t); }
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'currentColor'); svg.append(p);
+    return svg;
+  };
+  const releaseUi = () => { if (!tabs.size && !menuItems.size && !document.querySelector('.zero-splitbtn')) setCss('zeroHub', null); };
+  const copy = (text: string, done = 'Copied.') => { void navigator.clipboard.writeText(text).then(() => toast(done), () => toast('Could not copy.')); };
+  const reply = (channelId: string, message: any, shouldMention = true) => {
+    const ch = store('ChannelStore')?.getChannel?.(channelId);
+    if (!ch || !message) return;
+    dispatcher()?.dispatch({ type: 'CREATE_PENDING_REPLY', channel: ch, message, shouldMention, showMentionToggle: ch.guild_id != null });
+  };
+  const chatBars = () => document.querySelectorAll<HTMLElement>('[class*="channelTextArea_"] [class*="buttons_"]');
+  const headerBar = () => document.querySelector('section[class*="title_"] [class*="toolbar_"]');
+  const BTN_CSS = '.zero-cbtn{width:32px;height:32px;display:inline-grid;place-items:center;border:0;padding:0;margin:0 2px;background:none;color:var(--interactive-normal,#b5bac1);cursor:pointer;border-radius:4px;flex:none}.zero-cbtn:hover{color:var(--interactive-hover,#dbdee1)}.zero-cbtn[aria-pressed="true"]{color:var(--brand-500,#5865f2)}'
+    + '.zero-hbtn{width:24px;height:24px;margin:0 8px;display:inline-grid;place-items:center;border:0;padding:0;background:none;color:var(--interactive-normal,#b5bac1);cursor:pointer;flex:none}.zero-hbtn:hover{color:var(--interactive-hover,#dbdee1)}';
+
+  // ---- outgoing text (ClearURLs, TextReplace, SendTimestamps, Unindent, SilentMessageToggle)
+  // Discord's own send / edit actions are wrapped while one of these plugins is on. The text goes to ZERO's preload
+  // and comes back rewritten in the same tick (shared/outgoing.ts); nothing else is read or changed.
+  const presendUsers = new Set<string>();
+  let silentArmed = false;
+  let afterSilent = () => {};
+  let sendOrig: any = null; let editOrig: any = null;
+  function presend(content: string): string {
+    let out = content;
+    const take = (e: Event) => { const d = (e as CustomEvent).detail; if (typeof d === 'string') out = d; };
+    document.addEventListener('zero:presend-out', take);
+    try { document.dispatchEvent(new CustomEvent('zero:presend', { detail: content })); } finally { document.removeEventListener('zero:presend-out', take); }
+    return out;
+  }
+  const textUsers = () => [...presendUsers].some((id) => id !== 'silentMessageToggle' && id !== 'spotifyShareCommands');
+  let spotifyShare = (t: string): string => t;
+  function usePresend(id: string, on: boolean): void {
+    const A = messageActions();
+    if (!A) throw new Error('Discord message actions not found');
+    if (on) presendUsers.add(id); else presendUsers.delete(id);
+    if (presendUsers.size && !sendOrig) {
+      sendOrig = A.sendMessage; editOrig = A.editMessage;
+      A.sendMessage = function zeroSend(this: any, channelId: string, message: any, ...rest: any[]) {
+        try {
+          if (message && typeof message.content === 'string' && message.content.length <= 8000) {
+            if (presendUsers.has('spotifyShareCommands')) message.content = spotifyShare(message.content);
+            if (textUsers()) message.content = presend(message.content);
+            if (silentArmed && message.content.trim() && !/^@silent\s/.test(message.content)) { message.content = '@silent ' + message.content; afterSilent(); }
+          }
+        } catch { /* the message is sent as typed */ }
+        return sendOrig.call(this, channelId, message, ...rest);
+      };
+      A.editMessage = function zeroEdit(this: any, channelId: string, messageId: string, message: any, ...rest: any[]) {
+        try { if (textUsers() && message && typeof message.content === 'string' && message.content.length <= 8000) message.content = presend(message.content); } catch { /* sent as typed */ }
+        return editOrig.call(this, channelId, messageId, message, ...rest);
+      };
+    } else if (!presendUsers.size && sendOrig) {
+      A.sendMessage = sendOrig; A.editMessage = editOrig; sendOrig = editOrig = null;
+    }
+  }
+  for (const id of ['clearUrls', 'textReplace', 'sendTimestamps', 'unindent', 'writeUpperCase', 'normalizeMessageLinks']) plugins[id] = { start() { usePresend(id, true); }, stop() { usePresend(id, false); } };
+
+  // SilentMessageToggle: a bell in the chat bar; the next message goes out as "@silent" (Discord's own feature)
+  {
+    let s: Settings = {};
+    const BELL = 'M12 2a7 7 0 0 0-7 7v4.6L3.3 16.3A1 1 0 0 0 4 18h16a1 1 0 0 0 .7-1.7L19 13.6V9a7 7 0 0 0-7-7Zm0 20a3 3 0 0 0 2.8-2H9.2A3 3 0 0 0 12 22Z';
+    const BELL_OFF = 'M3.3 2.3a1 1 0 0 0-1.4 1.4l18 18a1 1 0 0 0 1.4-1.4l-2.1-2.1A1 1 0 0 0 20 16.3L19 15.3V9a7 7 0 0 0-11.3-5.5ZM5 9.7V13.6l-1.7 2.7A1 1 0 0 0 4 18h11.2L5 7.8a7 7 0 0 0 0 1.9ZM9.2 20a3 3 0 0 0 5.6 0H9.2Z';
+    const paint = (b: Element) => { b.setAttribute('aria-pressed', String(silentArmed)); b.setAttribute('title', silentArmed ? 'Silent message: ON (no notification for others)' : 'Silent message: off'); b.replaceChildren(svgOf(silentArmed ? BELL_OFF : BELL, 20)); };
+    const sync = () => document.querySelectorAll('.zero-silent').forEach(paint);
+    const pass = () => {
+      for (const bar of chatBars()) {
+        if (bar.querySelector(':scope > .zero-silent')) continue;
+        const b = el('button', { type: 'button', class: 'zero-cbtn zero-silent', 'aria-label': 'Silent message', onclick: () => { silentArmed = !silentArmed; sync(); } });
+        paint(b); bar.prepend(b);
+      }
+    };
+    plugins.silentMessageToggle = {
+      start(next) { s = next; usePresend('silentMessageToggle', true); afterSilent = () => { if (!s.persist) { silentArmed = false; window.setTimeout(sync); } }; setCss('zeroBtns', BTN_CSS); addDom(pass); },
+      stop() { usePresend('silentMessageToggle', false); silentArmed = false; afterSilent = () => {}; removeDom(pass); document.querySelectorAll('.zero-silent').forEach((x) => x.remove()); },
+    };
+  }
+
+  // CharacterCounter
+  {
+    let s: Settings = {};
+    const limit = () => (store('UserStore')?.getCurrentUser?.()?.premiumType === 2 ? 4000 : 2000);
+    const update = () => {
+      for (const area of document.querySelectorAll<HTMLElement>('[class*="channelTextArea_"]')) {
+        const box = area.querySelector<HTMLElement>('[role="textbox"]');
+        let c = area.querySelector<HTMLElement>(':scope > .zero-cc');
+        const n = box ? (box.innerText ?? '').replace(/[﻿​]/g, '').replace(/\n$/, '').length : 0;
+        const max = limit();
+        if (!box || !n || (!s.always && n < max * 0.75)) { c?.remove(); continue; }
+        if (!c) { c = h('div', 'zero-cc'); area.append(c); }
+        const t = `${n}/${max}`;
+        if (c.textContent !== t) c.textContent = t;
+        c.classList.toggle('zero-cc-over', n > max);
+      }
+    };
+    const onInput = (e: Event) => { if ((e.target as Element)?.closest?.('[class*="channelTextArea_"]')) window.requestAnimationFrame(update); };
+    plugins.characterCounter = {
+      start(next) {
+        s = next;
+        setCss('characterCounter', '[class*="channelTextArea_"]{position:relative}.zero-cc{position:absolute;right:14px;bottom:-17px;font-size:11px;line-height:14px;color:var(--text-muted,#949ba4);pointer-events:none;font-variant-numeric:tabular-nums;z-index:1}.zero-cc-over{color:var(--text-danger,#f23f43);font-weight:700}');
+        document.addEventListener('input', onInput, true); document.addEventListener('keyup', onInput, true); addDom(update);
+      },
+      stop() { document.removeEventListener('input', onInput, true); document.removeEventListener('keyup', onInput, true); removeDom(update); document.querySelectorAll('.zero-cc').forEach((x) => x.remove()); setCss('characterCounter', null); },
+    };
+  }
+
+  // NoReplyMention
+  {
+    let s: Settings = {}; let listed = new Set<string>();
+    const hook = (a: any) => {
+      if (a.type !== 'CREATE_PENDING_REPLY' || !a.message) return a;
+      const u = a.message.author ?? {};
+      const inList = [u.id, u.username, u.globalName, u.global_name].some((x) => typeof x === 'string' && listed.has(x.toLowerCase()));
+      a.shouldMention = s.invert ? !inList : inList;
+      return a;
+    };
+    plugins.noReplyMention = {
+      start(next) { s = next; listed = new Set((s.except ?? []).map((x: string) => x.trim().replace(/^@/, '').toLowerCase())); dispatcher(); hooks.add(hook); },
+      stop() { hooks.delete(hook); },
+    };
+  }
+
+  // QuickReply: Ctrl+↑/↓ reply, Ctrl+Shift+↑/↓ edit, from the message box
+  {
+    let s: Settings = {}; let idx = 0; let lastChannel = ''; const offs: (() => void)[] = [];
+    const listOf = (channelId: string): any[] => {
+      const m = store('MessageStore')?.getMessages?.(channelId);
+      const arr: any[] = m?._array ?? (typeof m?.toArray === 'function' ? m.toArray() : []);
+      return arr.filter((x) => x && (x.type === 0 || x.type === 19) && !x.deleted);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      const t = e.target as Element | null;
+      if (!t?.closest?.('[class*="channelTextArea_"] [role="textbox"]')) return;
+      const channelId = selectedChannelId();
+      if (!channelId) return;
+      if (channelId !== lastChannel) { lastChannel = channelId; idx = 0; }
+      const mine = me();
+      const list = listOf(channelId).filter((x) => (e.shiftKey ? x.author?.id === mine : true)).reverse(); // newest first
+      if (!list.length) return;
+      e.preventDefault(); e.stopPropagation();
+      idx = Math.max(0, Math.min(list.length, idx + (e.key === 'ArrowUp' ? 1 : -1)));
+      if (!idx) { dispatcher()?.dispatch({ type: 'DELETE_PENDING_REPLY', channelId }); return; }
+      const msg = list[idx - 1];
+      if (e.shiftKey) { try { messageActions()?.startEditMessage(channelId, msg.id, msg.content); } catch { /* ignore */ } } else reply(channelId, msg, s.ping !== 'no');
+    };
+    plugins.quickReply = {
+      start(next) {
+        s = next; document.addEventListener('keydown', onKey, true);
+        offs.push(on('CHANNEL_SELECT', () => { idx = 0; }), on('DELETE_PENDING_REPLY', () => { idx = 0; }), on('MESSAGE_CREATE', (a) => { if (a.message?.author?.id === me()) idx = 0; }));
+      },
+      stop() { document.removeEventListener('keydown', onKey, true); offs.splice(0).forEach((f) => f()); },
+    };
+  }
+
+  // MessageClickActions
+  {
+    let s: Settings = {}; let backspace = false;
+    const skip = (t: Element) => !!t.closest('a,button,img,video,audio,input,textarea,[role="button"],[contenteditable="true"],[class*="embed"],[class*="reactions"],[class*="buttons_"]');
+    const onDbl = (e: MouseEvent) => {
+      if (!s.reply) return;
+      const t = e.target as Element | null;
+      const li = t?.closest?.('li[id^="chat-messages-"]');
+      if (!li || li.hasAttribute('data-zero-deleted') || skip(t!)) return;
+      const r = liRef(li); const msg = messageAt(li);
+      if (!r || !msg) return;
+      window.getSelection()?.removeAllRanges();
+      if (msg.author?.id === me()) { try { messageActions()?.startEditMessage(r.channelId, r.messageId, msg.content); } catch { /* ignore */ } } else reply(r.channelId, msg);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (!s.delete || !backspace) return;
+      const li = (e.target as Element | null)?.closest?.('li[id^="chat-messages-"]');
+      const r = liRef(li ?? null); const msg = messageAt(li ?? null);
+      if (!r || !msg || msg.author?.id !== me()) return;
+      e.preventDefault(); e.stopPropagation();
+      try { messageActions()?.deleteMessage(r.channelId, r.messageId); } catch { /* ignore */ }
+    };
+    const down = (e: KeyboardEvent) => { if (e.key === 'Backspace') backspace = true; };
+    const up = (e: KeyboardEvent) => { if (e.key === 'Backspace') backspace = false; };
+    const blur = () => { backspace = false; };
+    plugins.messageClickActions = {
+      start(next) { s = next; document.addEventListener('dblclick', onDbl); document.addEventListener('click', onClick, true); document.addEventListener('keydown', down, true); document.addEventListener('keyup', up, true); window.addEventListener('blur', blur); },
+      stop() { document.removeEventListener('dblclick', onDbl); document.removeEventListener('click', onClick, true); document.removeEventListener('keydown', down, true); document.removeEventListener('keyup', up, true); window.removeEventListener('blur', blur); },
+    };
+  }
+
+  // ViewRaw, QuickMention, HideMedia: entries in the message right-click menu
+  {
+    const safeJson = (msg: any) => JSON.stringify({
+      id: msg.id, channel_id: msg.channel_id, type: msg.type, content: msg.content, timestamp: msg.timestamp, edited_timestamp: msg.editedTimestamp ?? msg.edited_timestamp ?? null,
+      author: msg.author ? { id: msg.author.id, username: msg.author.username, global_name: msg.author.globalName ?? msg.author.global_name ?? null, bot: !!msg.author.bot } : null,
+      attachments: (msg.attachments ?? []).map((a: any) => ({ filename: a.filename, size: a.size, content_type: a.content_type, url: a.url })),
+      embeds: (msg.embeds ?? []).map((x: any) => ({ type: x.type, url: x.url, title: x.rawTitle ?? x.title, description: x.rawDescription ?? x.description })),
+      mentions: (msg.mentions ?? []).map((m: any) => (typeof m === 'string' ? m : m?.id)), mention_roles: msg.mentionRoles ?? msg.mention_roles ?? [],
+      message_reference: msg.messageReference ?? msg.message_reference ?? null, flags: msg.flags, pinned: !!msg.pinned, tts: !!msg.tts,
+    }, null, 2);
+    plugins.viewRaw = {
+      start() {
+        ensureUiCss();
+        addMenu('viewRaw', [{ label: 'View raw', run: (ref, x, y) => {
+          const msg = store('MessageStore')?.getMessage?.(ref.channelId, ref.messageId);
+          if (!msg) { toast('This message is no longer loaded.'); return; }
+          const json = safeJson(msg);
+          const ta = el('textarea', { readOnly: true, rows: 10, style: 'width:100%;resize:vertical;font-family:var(--font-code,monospace);font-size:12px' }) as HTMLTextAreaElement;
+          ta.value = msg.content || '(no text)';
+          let showing = 'content';
+          const p = popup(x, y, 'Raw message', el('div', { style: 'display:flex;flex-direction:column;gap:8px' }, ta, el('div', { class: 'zero-actions' },
+            el('button', { type: 'button', class: 'zero-btn small primary', text: 'Copy text', onclick: () => copy(msg.content ?? '') }),
+            el('button', { type: 'button', class: 'zero-btn small', text: 'Copy data (JSON)', onclick: () => copy(json) }),
+            el('button', { type: 'button', class: 'zero-btn small ghost', text: 'Show data', onclick: (ev: MouseEvent) => { showing = showing === 'content' ? 'json' : 'content'; ta.value = showing === 'json' ? json : msg.content || '(no text)'; (ev.currentTarget as HTMLElement).textContent = showing === 'json' ? 'Show text' : 'Show data'; } }))));
+          p.style.width = '460px';
+        } }]);
+      },
+      stop() { removeMenu('viewRaw'); releaseUi(); },
+    };
+    plugins.quickMention = {
+      start() {
+        ensureUiCss();
+        addMenu('quickMention', [{ label: 'Mention', run: (ref) => {
+          const id = store('MessageStore')?.getMessage?.(ref.channelId, ref.messageId)?.author?.id;
+          if (id) insertIntoComposer(`<@${id}> `);
+        } }]);
+      },
+      stop() { removeMenu('quickMention'); releaseUi(); },
+    };
+    const hidden = new Set<string>();
+    const paint = () => setCss('hideMedia', hidden.size ? [...hidden].map((id) => `#chat-messages-${id} [id^="message-accessories-"]{display:none!important}#chat-messages-${id} [id^="message-content-"]::after{content:" · media hidden";color:var(--text-muted,#949ba4);font-size:12px}`).join('') : null);
+    plugins.hideMedia = {
+      start() {
+        ensureUiCss();
+        addMenu('hideMedia', [{ label: 'Hide / show media', run: (ref) => {
+          const k = `${ref.channelId}-${ref.messageId}`;
+          if (hidden.has(k)) hidden.delete(k); else hidden.add(k);
+          while (hidden.size > 500) hidden.delete(hidden.values().next().value!);
+          paint();
+        } }]);
+      },
+      stop() { removeMenu('hideMedia'); hidden.clear(); paint(); releaseUi(); },
+    };
+  }
+
+  // RevealAllSpoilers
+  {
+    const SPOILER = '[class*="spoiler"][class*="hidden"]';
+    const onClick = (e: MouseEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !e.isTrusted) return;
+      const t = e.target as Element | null;
+      if (!t?.closest?.('[class*="spoiler"]')) return;
+      const scope = e.shiftKey ? document.querySelector('main') ?? document : t.closest('li[id^="chat-messages-"]') ?? document;
+      window.setTimeout(() => { for (const s of scope.querySelectorAll<HTMLElement>(SPOILER)) s.click(); });
+    };
+    plugins.revealAllSpoilers = { start() { document.addEventListener('click', onClick, true); }, stop() { document.removeEventListener('click', onClick, true); } };
+  }
+
+  // ReplyTimestamp
+  {
+    const fmt = (t: number) => {
+      const d = new Date(t); const today = new Date();
+      return d.toDateString() === today.toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+    };
+    const pass = () => {
+      for (const ctx of document.querySelectorAll<HTMLElement>('[id^="message-reply-context-"]')) {
+        if (ctx.querySelector(':scope > .zero-rts')) continue;
+        const msg = messageAt(ctx.closest('li[id^="chat-messages-"]'));
+        const ref = msg?.messageReference;
+        if (!ref?.message_id) continue;
+        const M = store('MessageStore');
+        const target = M?.getMessage?.(ref.channel_id ?? msg.channel_id, ref.message_id) ?? store('ReferencedMessageStore')?.getMessageByReference?.(ref)?.message;
+        const ts = target?.timestamp ? new Date(target.timestamp).getTime() : 0;
+        if (!ts) continue;
+        const t = h('time', 'zero-rts', fmt(ts));
+        t.setAttribute('datetime', new Date(ts).toISOString()); t.title = new Date(ts).toLocaleString();
+        ctx.append(t);
+      }
+    };
+    plugins.replyTimestamp = {
+      start() { setCss('replyTimestamp', '.zero-rts{margin-left:6px;font-size:11px;color:var(--text-muted,#949ba4);flex:none}'); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-rts').forEach((x) => x.remove()); setCss('replyTimestamp', null); },
+    };
+  }
+
+  // NoBlockedMessages: messages of blocked (and ignored) people never reach the chat
+  {
+    let s: Settings = {};
+    const blocked = (id: unknown) => {
+      if (typeof id !== 'string') return false;
+      const R = store('RelationshipStore');
+      try { return !!(R?.isBlocked?.(id) || (s.ignored && R?.isIgnored?.(id))); } catch { return false; }
+    };
+    const hook = (a: any) => {
+      if (a.type === 'MESSAGE_CREATE' && blocked(a.message?.author?.id)) return null;
+      if ((a.type === 'LOAD_MESSAGES_SUCCESS' || a.type === 'LOAD_MESSAGES_AROUND_SUCCESS') && Array.isArray(a.messages)) a.messages = a.messages.filter((m: any) => !blocked(m?.author?.id));
+      return a;
+    };
+    const pass = () => {
+      for (const li of document.querySelectorAll<HTMLElement>('li[id^="chat-messages-"]')) {
+        const b = blocked(messageAt(li)?.author?.id);
+        if (b !== li.hasAttribute('data-zero-blocked')) li.toggleAttribute('data-zero-blocked', b);
+      }
+    };
+    plugins.noBlockedMessages = {
+      start(next) { s = next; dispatcher(); hooks.add(hook); setCss('noBlockedMessages', 'li[data-zero-blocked]{display:none!important}'); addDom(pass); },
+      stop() { hooks.delete(hook); removeDom(pass); document.querySelectorAll('[data-zero-blocked]').forEach((x) => x.removeAttribute('data-zero-blocked')); setCss('noBlockedMessages', null); },
+    };
+  }
+
+  // NoMaskedUrlPaste: a link pasted over selected text replaces it, like a normal paste
+  {
+    const onPaste = (e: ClipboardEvent) => {
+      if (!e.isTrusted || !e.clipboardData || e.clipboardData.files.length) return;
+      const box = (e.target as Element | null)?.closest?.('[role="textbox"][contenteditable="true"]');
+      const sel = window.getSelection();
+      const text = e.clipboardData.getData('text/plain').trim();
+      if (!box || !sel || sel.isCollapsed || !/^https?:\/\/\S+$/.test(text)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      document.execCommand('insertText', false, text);
+    };
+    plugins.noMaskedUrlPaste = { start() { document.addEventListener('paste', onPaste, true); }, stop() { document.removeEventListener('paste', onPaste, true); } };
+  }
+
+  // CopyFileContents
+  {
+    const TEXT = /\.(txt|md|log|json|jsonc|ya?ml|toml|ini|cfg|conf|csv|tsv|xml|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|rb|go|rs|java|kt|kts|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|lua|sql|swift|dart|r|diff|patch|env\.example|gradle|properties)$/i;
+    const COPY = 'M8 3h9a2 2 0 0 1 2 2v12h-2V5H8V3Zm-3 4h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm0 2v11h9V9H5Z';
+    const pass = () => {
+      for (const a of document.querySelectorAll<HTMLAnchorElement>('[id^="message-accessories-"] a[href^="https://cdn.discordapp.com/attachments/"]')) {
+        let path = '';
+        try { path = new URL(a.href).pathname; } catch { continue; }
+        if (!TEXT.test(path) || a.parentElement?.querySelector(':scope > .zero-cfc')) continue;
+        const b = el('button', { type: 'button', class: 'zero-cfc', title: 'Copy file contents', 'aria-label': 'Copy file contents', onclick: async (e: MouseEvent) => {
+          e.preventDefault(); e.stopPropagation();
+          try {
+            const r = await fetch(a.href);
+            const len = Number(r.headers.get('content-length') || 0);
+            if (!r.ok || len > 1048576) throw new Error(len > 1048576 ? 'big' : 'http');
+            const text = await r.text();
+            if (text.length > 1048576) throw new Error('big');
+            copy(text, 'File contents copied.');
+          } catch (err) { toast(String((err as Error)?.message) === 'big' ? 'This file is over 1 MB.' : 'Could not read this file.'); }
+        } });
+        b.append(svgOf(COPY, 16));
+        a.after(b);
+      }
+    };
+    plugins.copyFileContents = {
+      start() { ensureUiCss(); setCss('copyFileContents', '.zero-cfc{display:inline-grid;place-items:center;width:24px;height:24px;margin-left:4px;border:0;border-radius:4px;background:none;color:var(--interactive-normal,#b5bac1);cursor:pointer;vertical-align:middle}.zero-cfc:hover{color:var(--interactive-hover,#dbdee1);background:var(--background-modifier-hover,rgba(255,255,255,.06))}'); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-cfc').forEach((x) => x.remove()); setCss('copyFileContents', null); releaseUi(); },
+    };
+  }
+
+  // SilentTyping: Discord's "start typing" action does nothing while this is on
+  {
+    let T: any = null; let orig: any = null;
+    plugins.silentTyping = {
+      start() {
+        if (!T) eachExport((v) => { if (typeof v === 'object' && ownProp(v, 'startTyping') && ownProp(v, 'stopTyping')) { T = v; return true; } return false; });
+        if (!T) throw new Error('typing actions not found');
+        orig = T.startTyping;
+        T.startTyping = function zeroNoTyping() { return Promise.resolve(); };
+      },
+      stop() { if (T && orig) T.startTyping = orig; orig = null; },
+    };
+  }
+
+  // JumpToTop
+  {
+    const UP = 'M12 4 5 11l1.4 1.4L11 7.8V20h2V7.8l4.6 4.6L19 11l-7-7Zm-7-2h14v2H5V2Z';
+    const pass = () => {
+      const bar = headerBar();
+      if (!bar || bar.querySelector(':scope > .zero-jtt')) return;
+      const b = el('button', { type: 'button', class: 'zero-hbtn zero-jtt', title: 'Jump to the first message', 'aria-label': 'Jump to the first message', onclick: () => {
+        const channelId = selectedChannelId();
+        if (channelId) try { messageActions()?.jumpToMessage({ channelId, messageId: '1', flash: false, jumpType: 'INSTANT' }); } catch { toast('Could not jump.'); }
+      } });
+      b.append(svgOf(UP, 22));
+      bar.prepend(b);
+    };
+    plugins.jumpToTop = {
+      start() { if (!messageActions()) throw new Error('message actions not found'); setCss('zeroBtns', BTN_CSS); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-jtt').forEach((x) => x.remove()); },
+    };
+  }
+
+  // TypingIndicator: dots next to channels and DMs where someone types
+  {
+    let s: Settings = {}; let off: (() => void)[] = []; let timer = 0; let shown = false;
+    const typers = (channelId: string): string[] => {
+      const T = store('TypingStore'); const R = store('RelationshipStore');
+      const users = Object.keys(T?.getTypingUsers?.(channelId) ?? {});
+      return users.filter((u) => u !== me() && !R?.isBlocked?.(u));
+    };
+    const mark = (host: Element | null, channelId: string) => {
+      if (!host) return;
+      let dot = host.querySelector<HTMLElement>(':scope > .zero-typing');
+      const ids = typers(channelId);
+      if (ids.length && !s.muted) {
+        const ch = store('ChannelStore')?.getChannel?.(channelId);
+        if (ch?.guild_id && store('UserGuildSettingsStore')?.isChannelMuted?.(ch.guild_id, channelId)) ids.length = 0;
+      }
+      if (!ids.length) { dot?.remove(); return; }
+      shown = true;
+      const guild = guildOf(channelId);
+      const names = ids.slice(0, 3).map((id) => nameOf(store('UserStore')?.getUser?.(id), guild));
+      const title = names.join(', ') + (ids.length > 3 ? ` and ${ids.length - 3} more` : '') + (ids.length > 1 ? ' are typing…' : ' is typing…');
+      if (!dot) { dot = h('span', 'zero-typing'); dot.append(h('i', ''), h('i', ''), h('i', '')); host.append(dot); }
+      if (dot.title !== title) dot.title = title;
+    };
+    const pass = () => {
+      shown = false;
+      for (const item of document.querySelectorAll('[data-list-item-id^="channels___"]')) {
+        const id = item.getAttribute('data-list-item-id')!.slice('channels___'.length);
+        if (/^\d{15,22}$/.test(id)) mark(item.querySelector('[class*="name_"]')?.parentElement ?? item, id);
+      }
+      if (s.dms) for (const a of document.querySelectorAll('a[href^="/channels/@me/"]')) {
+        const id = a.getAttribute('href')!.split('/')[3] ?? '';
+        if (/^\d{15,22}$/.test(id)) mark(a.querySelector('[class*="nameAndDecorators_"]') ?? a.querySelector('[class*="name_"]'), id);
+      }
+    };
+    plugins.typingIndicator = {
+      start(next) {
+        s = next;
+        setCss('typingIndicator', '.zero-typing{display:inline-flex;gap:2px;align-items:center;margin-left:6px;flex:none;vertical-align:middle}.zero-typing i{width:4px;height:4px;border-radius:50%;background:var(--interactive-normal,#b5bac1);animation:zero-typing 1.2s infinite ease-in-out}.zero-typing i:nth-child(2){animation-delay:.15s}.zero-typing i:nth-child(3){animation-delay:.3s}@keyframes zero-typing{0%,60%,100%{opacity:.35;transform:none}30%{opacity:1;transform:translateY(-2px)}}@media (prefers-reduced-motion:reduce){.zero-typing i{animation:none}}');
+        addDom(pass);
+        off = [on('TYPING_START', schedule), on('TYPING_STOP', schedule), on('MESSAGE_CREATE', schedule)];
+        timer = window.setInterval(() => { if (shown) schedule(); }, 3000);
+      },
+      stop() { removeDom(pass); off.forEach((f) => f()); off = []; clearInterval(timer); document.querySelectorAll('.zero-typing').forEach((x) => x.remove()); setCss('typingIndicator', null); },
+    };
+  }
+
+  // ShowMeYourName: drawn with CSS from data attributes, so Discord's own name (and its click) stays as it is
+  {
+    let s: Settings = {};
+    const pass = () => {
+      for (const wrap of document.querySelectorAll('[id^="message-username-"]')) {
+        const nameEl = wrap.querySelector<HTMLElement>('[class*="username_"]');
+        if (!nameEl) continue;
+        const msg = messageAt(wrap.closest('li[id^="chat-messages-"]'));
+        const u = msg?.author;
+        const shownName = u ? nameOf(u, guildOf(msg.channel_id)) : '';
+        const differs = !!u && !u.bot && typeof u.username === 'string' && shownName.toLowerCase() !== u.username.toLowerCase();
+        if (!differs) { if (nameEl.hasAttribute('data-zero-smyn')) { nameEl.removeAttribute('data-zero-smyn'); nameEl.removeAttribute('data-zero-name'); nameEl.removeAttribute('data-zero-nick'); } continue; }
+        if (nameEl.getAttribute('data-zero-name') !== u.username) nameEl.setAttribute('data-zero-name', u.username);
+        if (nameEl.getAttribute('data-zero-nick') !== shownName) nameEl.setAttribute('data-zero-nick', shownName);
+        if (nameEl.getAttribute('data-zero-smyn') !== s.mode) nameEl.setAttribute('data-zero-smyn', s.mode);
+      }
+    };
+    plugins.showMeYourName = {
+      start(next) {
+        s = next;
+        setCss('showMeYourName', '[data-zero-smyn="nick-user"]::after{content:" (" attr(data-zero-name) ")";opacity:.6;font-weight:500}'
+          + '[data-zero-smyn="user-nick"],[data-zero-smyn="user"]{font-size:0!important}'
+          + '[data-zero-smyn="user-nick"]::before{content:attr(data-zero-name);font-size:1rem}[data-zero-smyn="user-nick"]::after{content:" (" attr(data-zero-nick) ")";font-size:1rem;opacity:.6;font-weight:500}'
+          + '[data-zero-smyn="user"]::before{content:attr(data-zero-name);font-size:1rem}');
+        addDom(pass);
+      },
+      stop() { removeDom(pass); document.querySelectorAll('[data-zero-smyn]').forEach((x) => { x.removeAttribute('data-zero-smyn'); x.removeAttribute('data-zero-name'); x.removeAttribute('data-zero-nick'); }); setCss('showMeYourName', null); },
+    };
+  }
+
+  // IrcColors
+  {
+    let s: Settings = {};
+    const hue = (id: string) => { let x = 0; for (let i = 0; i < id.length; i++) x = (x * 31 + id.charCodeAt(i)) >>> 0; return x % 360; };
+    const pass = () => {
+      for (const nameEl of document.querySelectorAll<HTMLElement>('[id^="message-username-"] [class*="username_"]')) {
+        if (nameEl.hasAttribute('data-zero-irc')) continue;
+        if (!s.all && nameEl.style.color) continue; // keeps role colors
+        const id = messageAt(nameEl.closest('li[id^="chat-messages-"]'))?.author?.id;
+        if (!id) continue;
+        nameEl.setAttribute('data-zero-irc', '');
+        nameEl.style.setProperty('--zero-irc', `hsl(${hue(id)} 70% 68%)`);
+      }
+    };
+    plugins.ircColors = {
+      start(next) { s = next; setCss('ircColors', '[data-zero-irc]{color:var(--zero-irc)!important}'); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll<HTMLElement>('[data-zero-irc]').forEach((x) => { x.removeAttribute('data-zero-irc'); x.style.removeProperty('--zero-irc'); }); setCss('ircColors', null); },
+    };
+  }
+
+  // CSS-only tweaks
+  plugins.fixCodeblockGap = { start() { setCss('fixCodeblockGap', '[class*="markup_"] pre+br,[class*="markup_"] pre~br:first-of-type{display:none}'); }, stop() { setCss('fixCodeblockGap', null); } };
+  plugins.noTypingAnimation = { start() { setCss('noTypingAnimation', '[class*="typing_"] *,[class*="typingDots_"] *,[class*="dots_"] circle{animation:none!important}'); }, stop() { setCss('noTypingAnimation', null); } };
+
+  // VcNarrator: who joins, leaves or moves in your voice channel, read out by the system's speech voices
+  {
+    let s: Settings = {};
+    const say = (text: string) => {
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = Number(s.rate) || 1.1;
+        window.speechSynthesis.speak(u);
+      } catch { /* no speech voices */ }
+    };
+    const hook = (a: any) => {
+      if (a.type !== 'VOICE_STATE_UPDATES' || !Array.isArray(a.voiceStates)) return a;
+      const mine = voiceChannel(); const myId = me(); const VS = store('VoiceStateStore');
+      for (const vs of a.voiceStates) {
+        const uid = vs?.userId; if (typeof uid !== 'string') continue;
+        const before = VS?.getVoiceStateForUser?.(uid) ?? null; // still the old state: this runs before Discord's stores
+        const was = before?.channelId ?? null; const now = vs.channelId ?? null;
+        if (uid === myId) {
+          if (!s.self || !before || was !== now) continue;
+          if (!!before.selfDeaf !== !!vs.selfDeaf) say(vs.selfDeaf ? 'Deafened' : 'Undeafened');
+          else if (!!before.selfMute !== !!vs.selfMute) say(vs.selfMute ? 'Muted' : 'Unmuted');
+          continue;
+        }
+        if (!mine || was === now || (was !== mine && now !== mine)) continue;
+        const u = store('UserStore')?.getUser?.(uid);
+        const who = s.names === 'user' ? u?.username ?? 'Someone' : nameOf(u, vs.guildId ?? guildOf(mine));
+        if (now === mine) { if (was && s.moves) say(`${who} moved in`); else if (s.joins) say(`${who} joined`); }
+        else if (now && s.moves) say(`${who} moved to ${store('ChannelStore')?.getChannel?.(now)?.name ?? 'another channel'}`);
+        else if (s.joins) say(`${who} left`);
+      }
+      return a;
+    };
+    plugins.vcNarrator = {
+      start(next) { s = next; if (!('speechSynthesis' in window)) throw new Error('no speech'); dispatcher(); hooks.add(hook); },
+      stop() { hooks.delete(hook); try { window.speechSynthesis.cancel(); } catch { /* ignore */ } },
+    };
+  }
+
+  // VoiceChatDoubleClick: one click on a voice channel does nothing, a double click joins
+  {
+    const onClick = (e: MouseEvent) => {
+      if (e.detail !== 1 || e.button !== 0) return;
+      const t = e.target as Element | null;
+      const item = t?.closest?.('[data-list-item-id^="channels___"]');
+      if (!item) return;
+      const inner = t!.closest('button,[role="button"]');
+      if (inner && inner !== item && item.contains(inner)) return; // the small icons (invite, settings) keep working
+      const ch = store('ChannelStore')?.getChannel?.(item.getAttribute('data-list-item-id')!.slice('channels___'.length));
+      if (ch?.type !== 2 && ch?.type !== 13) return;
+      e.preventDefault(); e.stopPropagation();
+    };
+    plugins.voiceChatDoubleClick = { start() { document.addEventListener('click', onClick, true); }, stop() { document.removeEventListener('click', onClick, true); } };
+  }
+
+  // UserVoiceShow
+  {
+    let s: Settings = {}; let off: (() => void) | null = null;
+    const SPEAKER = 'M11.4 3.2A1 1 0 0 1 13 4v16a1 1 0 0 1-1.6.8L6.7 17H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2.7l4.7-3.8ZM15.5 8.4a1 1 0 0 1 1.4.1 5.5 5.5 0 0 1 0 7 1 1 0 1 1-1.5-1.3 3.5 3.5 0 0 0 0-4.4 1 1 0 0 1 .1-1.4Z';
+    const mark = (host: Element | null, uid: string | null) => {
+      if (!host) return;
+      let icon = host.querySelector<HTMLElement>(':scope > .zero-uvs');
+      const vs = uid ? store('VoiceStateStore')?.getVoiceStateForUser?.(uid) : null;
+      const ch = vs?.channelId ? store('ChannelStore')?.getChannel?.(vs.channelId) : null;
+      if (!ch) { icon?.remove(); return; }
+      const g = ch.guild_id ? store('GuildStore')?.getGuild?.(ch.guild_id) : null;
+      const title = `In voice: ${ch.name ? '🔊 ' + ch.name : 'a call'}${g ? ' (' + g.name + ')' : ''}`;
+      if (icon && icon.dataset.ch === ch.id) return;
+      icon?.remove();
+      icon = el('span', { class: 'zero-uvs', title, role: 'button', tabindex: '0', onclick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); navigate(`/channels/${ch.guild_id ?? '@me'}/${ch.id}`); } });
+      icon.dataset.ch = ch.id; icon.append(svgOf(SPEAKER, 14));
+      host.append(icon);
+    };
+    const pass = () => {
+      if (s.memberList) for (const row of document.querySelectorAll('[class*="member_"] [class*="nameAndDecorators_"]')) mark(row, userIdOf(row));
+      if (s.dms) {
+        const C = store('ChannelStore');
+        for (const a of document.querySelectorAll('a[href^="/channels/@me/"]')) {
+          const ch = C?.getChannel?.(a.getAttribute('href')!.split('/')[3]);
+          if (ch?.type === 1) mark(a.querySelector('[class*="nameAndDecorators_"]') ?? a.querySelector('[class*="name_"]'), ch.recipients?.[0] ?? ch.getRecipientId?.() ?? null);
+        }
+      }
+      if (s.messages) for (const name of document.querySelectorAll('[id^="message-username-"]')) mark(name.parentElement, messageAt(name.closest('li[id^="chat-messages-"]'))?.author?.id ?? null);
+    };
+    plugins.userVoiceShow = {
+      start(next) {
+        s = next;
+        setCss('userVoiceShow', '.zero-uvs{display:inline-grid;place-items:center;margin-left:4px;color:var(--interactive-normal,#b5bac1);cursor:pointer;vertical-align:middle;flex:none}.zero-uvs:hover{color:var(--interactive-hover,#dbdee1)}');
+        addDom(pass); off = on('VOICE_STATE_UPDATES', schedule);
+      },
+      stop() { removeDom(pass); off?.(); off = null; document.querySelectorAll('.zero-uvs').forEach((x) => x.remove()); setCss('userVoiceShow', null); },
+    };
+  }
+
+  // StreamerModeOnStream
+  {
+    let offs: (() => void)[] = []; let turnedOn = false;
+    const mine = (a: any) => typeof a.streamKey === 'string' && a.streamKey.endsWith(':' + me());
+    const set = (value: boolean) => dispatcher()?.dispatch({ type: 'STREAMER_MODE_UPDATE', key: 'enabled', value });
+    plugins.streamerModeOnStream = {
+      start() {
+        offs = [
+          on('STREAM_CREATE', (a) => { if (mine(a) && !store('StreamerModeStore')?.enabled) { set(true); turnedOn = true; } }),
+          on('STREAM_DELETE', (a) => { if (mine(a) && turnedOn) { set(false); turnedOn = false; } }),
+        ];
+      },
+      stop() { offs.forEach((f) => f()); offs = []; turnedOn = false; },
+    };
+  }
+
+  // NotificationVolume and OnePingPerDM (Discord's own sounds, see soundHook)
+  {
+    let vol = 0.5;
+    plugins.notificationVolume = {
+      start(next) { vol = (Number(next.volume) || 50) / 100; soundHook('notificationVolume', () => vol); },
+      stop() { soundHook('notificationVolume', null); },
+    };
+    let s: Settings = {}; let muteAt = 0;
+    const hook = (a: any) => {
+      if (a.type !== 'MESSAGE_CREATE' || a.optimistic) return a;
+      const id = a.channelId ?? a.message?.channel_id;
+      const ch = id ? store('ChannelStore')?.getChannel?.(id) : null;
+      if (!ch || !(ch.type === 1 || (s.groups && ch.type === 3)) || a.message?.author?.id === me()) return a;
+      const R = store('ReadStateStore');
+      // still unread from an earlier message (this runs before Discord counts the new one): no second ping
+      if (R?.hasUnread?.(id) || (R?.getMentionCount?.(id) ?? 0) > 0) muteAt = Date.now();
+      return a;
+    };
+    plugins.onePingPerDm = {
+      start(next) {
+        s = next; dispatcher(); hooks.add(hook);
+        soundHook('onePingPerDm', (n) => { if (/^message\d$/.test(n) && muteAt && Date.now() - muteAt < 2000) { muteAt = 0; return 'mute'; } });
+      },
+      stop() { hooks.delete(hook); soundHook('onePingPerDm', null); },
+    };
+  }
+
+  // CustomIdle: Discord says "idle" after 10 minutes; this one waits longer, or never
+  {
+    let s: Settings = {}; let timer = 0;
+    const hook = (a: any) => {
+      if (a.type !== 'IDLE' || a.zero) return a;
+      clearTimeout(timer);
+      if (!a.idle || s.minutes === '10') return a;
+      if (s.minutes === 'never') return null;
+      const wait = Math.max(0, (Number(s.minutes) - 10) * 60000);
+      timer = window.setTimeout(() => dispatcher()?.dispatch({ ...a, zero: true }), wait);
+      return null;
+    };
+    plugins.customIdle = { start(next) { s = next; dispatcher(); hooks.add(hook); }, stop() { hooks.delete(hook); clearTimeout(timer); } };
+  }
+
+  // ColorSighted: every status drawn as a plain dot (the colors stay)
+  {
+    const RE = /^url\(#svg-mask-status-(idle|dnd|offline|streaming)\)$/;
+    const pass = () => {
+      for (const n of document.querySelectorAll('[mask^="url(#svg-mask-status-"]')) {
+        const m = n.getAttribute('mask') ?? '';
+        if (RE.test(m)) { n.setAttribute('data-zero-mask', m); n.setAttribute('mask', 'url(#svg-mask-status-online)'); }
+      }
+    };
+    plugins.colorSighted = {
+      start() { addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('[data-zero-mask]').forEach((n) => { n.setAttribute('mask', n.getAttribute('data-zero-mask')!); n.removeAttribute('data-zero-mask'); }); },
+    };
+  }
+
+  // BlurNSFW
+  {
+    let off: (() => void) | null = null;
+    const sync = () => {
+      const ch = store('ChannelStore')?.getChannel?.(selectedChannelId());
+      let nsfw = false;
+      try { nsfw = !!(ch && (ch.nsfw || ch.isNSFW?.())); } catch { /* not nsfw */ }
+      if (nsfw !== document.documentElement.hasAttribute('data-zero-nsfw')) document.documentElement.toggleAttribute('data-zero-nsfw', nsfw);
+    };
+    plugins.blurNsfw = {
+      start(s) {
+        const b = Number(s.amount) || 24;
+        setCss('blurNsfw', `html[data-zero-nsfw] [id^="message-accessories-"] :is(img,video,canvas){filter:blur(${b}px);transition:filter .2s}html[data-zero-nsfw] [id^="message-accessories-"] :is([class*="imageWrapper_"],[class*="wrapper_"],[class*="mosaicItem"]):hover :is(img,video,canvas),html[data-zero-nsfw] [id^="message-accessories-"] :is(img,video):hover{filter:none}`);
+        addDom(sync); off = on('CHANNEL_SELECT', () => window.setTimeout(sync));
+      },
+      stop() { removeDom(sync); off?.(); off = null; document.documentElement.removeAttribute('data-zero-nsfw'); setCss('blurNsfw', null); },
+    };
+  }
+
+  // ImageFilename
+  {
+    const pass = () => {
+      for (const img of document.querySelectorAll<HTMLImageElement>('[id^="message-accessories-"] img:not([title]):not([class*="emoji"])')) {
+        const src = img.closest('a')?.href || img.currentSrc || img.src;
+        let name = '';
+        try { name = decodeURIComponent(new URL(src).pathname.split('/').pop() ?? ''); } catch { continue; }
+        if (name && name.length < 200) img.title = name;
+      }
+    };
+    plugins.imageFilename = { start() { addDom(pass); }, stop() { removeDom(pass); } };
+  }
+
+  // AlwaysAnimate: animated avatars, icons and banners ("a_" pictures) always ask for the animated version
+  {
+    const pass = () => {
+      for (const img of document.querySelectorAll<HTMLImageElement>('img[src*="/a_"]')) {
+        let u: URL;
+        try { u = new URL(img.src); } catch { continue; }
+        if (!/^(cdn\.discordapp\.com|media\.discordapp\.net)$/.test(u.hostname) || !/^\/(avatars|icons|banners|guilds\/\d+\/users\/\d+\/avatars)\//.test(u.pathname)) continue;
+        if (u.searchParams.get('animated') === 'true' || u.pathname.endsWith('.gif')) continue;
+        u.searchParams.set('animated', 'true');
+        img.src = u.toString();
+      }
+    };
+    plugins.alwaysAnimate = { start() { addDom(pass); }, stop() { removeDom(pass); } };
+  }
+
+  // ThemeAttributes
+  {
+    const set = (n: Element, k: string, v: string | null) => { if (v === null) { if (n.hasAttribute(k)) n.removeAttribute(k); } else if (n.getAttribute(k) !== v) n.setAttribute(k, v); };
+    const pass = () => {
+      const mine = me();
+      for (const li of document.querySelectorAll('li[id^="chat-messages-"]')) {
+        const a = messageAt(li)?.author;
+        set(li, 'data-author-id', a?.id ?? null); set(li, 'data-author-username', a?.username ?? null);
+        set(li, 'data-is-self', a ? String(a.id === mine) : null); set(li, 'data-is-bot', a ? String(!!a.bot) : null);
+      }
+      for (const row of document.querySelectorAll('[class*="member_"][class*="container_"], div[class*="member_"]')) set(row, 'data-user-id', userIdOf(row));
+      for (const a of document.querySelectorAll('a[href^="/channels/@me/"]')) {
+        const ch = store('ChannelStore')?.getChannel?.(a.getAttribute('href')!.split('/')[3]);
+        set(a, 'data-user-id', ch?.type === 1 ? ch.recipients?.[0] ?? null : null);
+      }
+    };
+    plugins.themeAttributes = {
+      start() { addDom(pass); },
+      stop() { removeDom(pass); for (const k of ['data-author-id', 'data-author-username', 'data-is-self', 'data-is-bot', 'data-user-id']) document.querySelectorAll(`[${k}]`).forEach((n) => n.removeAttribute(k)); },
+    };
+  }
+
+  // MemberCount
+  {
+    let s: Settings = {};
+    const fmt = (n: number) => n.toLocaleString();
+    const pass = () => {
+      const wrap = document.querySelector('[class*="membersWrap_"]');
+      const guildId = store('SelectedGuildStore')?.getGuildId?.() ?? null;
+      let box = document.querySelector<HTMLElement>('.zero-mc');
+      if (!wrap || !guildId) { box?.remove(); return; }
+      const total = store('GuildMemberCountStore')?.getMemberCount?.(guildId) ?? null;
+      let online: number | null = store('GuildMemberCountStore')?.getOnlineCount?.(guildId) ?? null;
+      if (online === null) {
+        const groups = store('ChannelMemberStore')?.getProps?.(guildId, selectedChannelId())?.groups;
+        if (Array.isArray(groups)) online = groups.filter((g: any) => g.id !== 'offline').reduce((n: number, g: any) => n + (Number(g.count) || 0), 0);
+      }
+      const voice = s.voice ? Object.keys(store('VoiceStateStore')?.getVoiceStates?.(guildId) ?? {}).length : 0;
+      if (total === null && online === null) { box?.remove(); return; }
+      const parts: [string, string][] = [];
+      if (online !== null) parts.push(['zero-mc-on', `${fmt(online)} online`]);
+      if (total !== null) parts.push(['zero-mc-all', `${fmt(total)} members`]);
+      if (voice) parts.push(['zero-mc-vc', `${fmt(voice)} in voice`]);
+      const sig = JSON.stringify(parts);
+      if (box && box.dataset.sig === sig && box.parentElement === wrap) return;
+      box?.remove();
+      box = h('div', 'zero-mc'); box.dataset.sig = sig;
+      for (const [cls, t] of parts) box.append(h('span', cls, t));
+      wrap.prepend(box);
+    };
+    plugins.memberCount = {
+      start(next) {
+        s = next;
+        setCss('memberCount', '.zero-mc{display:flex;flex-wrap:wrap;gap:4px 12px;padding:12px 16px 4px;font-size:12px;font-weight:600;color:var(--channels-default,#949ba4)}.zero-mc span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:0}.zero-mc-on::before{background:#23a55a}.zero-mc-all::before{background:#80848e}.zero-mc-vc::before{background:var(--brand-500,#5865f2)}');
+        addDom(pass);
+      },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-mc').forEach((x) => x.remove()); setCss('memberCount', null); },
+    };
+  }
+
+  // ServerListIndicators
+  {
+    let s: Settings = {}; let off: (() => void)[] = [];
+    const pass = () => {
+      const home = document.querySelector('[data-list-item-id="guildsnav___home"]');
+      const item = home?.closest('[class*="listItem_"]') ?? null;
+      let box = document.querySelector<HTMLElement>('.zero-sli');
+      if (!item) { box?.remove(); return; }
+      const lines: string[] = [];
+      if (s.show !== 'servers') {
+        const P = store('PresenceStore'); const ids: string[] = store('RelationshipStore')?.getFriendIDs?.() ?? [];
+        lines.push(`${ids.filter((id) => (P?.getStatus?.(id) ?? 'offline') !== 'offline').length} online`);
+      }
+      if (s.show !== 'friends') {
+        const G = store('GuildStore');
+        const n = G?.getGuildCount?.() ?? Object.keys(G?.getGuilds?.() ?? {}).length;
+        lines.push(`${n} servers`);
+      }
+      const t = lines.join('\n');
+      if (box && box.textContent === t && box.previousElementSibling === item) return;
+      box?.remove();
+      box = h('div', 'zero-sli', t);
+      item.after(box);
+    };
+    plugins.serverListIndicators = {
+      start(next) {
+        s = next;
+        setCss('serverListIndicators', '.zero-sli{white-space:pre-line;text-align:center;font-size:10px;line-height:13px;font-weight:600;color:var(--text-muted,#949ba4);padding:2px 0 6px;width:72px}');
+        addDom(pass); off = [on('PRESENCE_UPDATES', schedule), on('RELATIONSHIP_ADD', schedule), on('RELATIONSHIP_REMOVE', schedule), on('GUILD_CREATE', schedule), on('GUILD_DELETE', schedule)];
+      },
+      stop() { removeDom(pass); off.forEach((f) => f()); off = []; document.querySelectorAll('.zero-sli').forEach((x) => x.remove()); setCss('serverListIndicators', null); },
+    };
+  }
+
+  // ImageZoom: a magnifier over pictures in Discord's media viewer
+  {
+    let s: Settings = {}; let lens: HTMLElement | null = null; let zoom = 2; let size = 220; let held = false; let cur: HTMLImageElement | null = null;
+    const target = (t: EventTarget | null): HTMLImageElement | null => {
+      const img = t instanceof HTMLImageElement ? t : null;
+      if (!img || !img.closest('[role="dialog"],[class*="layer_"] [class*="modal"]') || img.closest('li[id^="chat-messages-"]')) return null;
+      const r = img.getBoundingClientRect();
+      return r.width >= 120 && r.height >= 120 && /^https:\/\/(cdn|media)\.discordapp\.(com|net)\//.test(img.currentSrc || img.src) ? img : null;
+    };
+    const full = (src: string) => { try { const u = new URL(src); u.searchParams.delete('width'); u.searchParams.delete('height'); return u.toString(); } catch { return src; } };
+    const hide = () => { lens?.remove(); lens = null; cur = null; };
+    const draw = (e: MouseEvent, img: HTMLImageElement) => {
+      const r = img.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      if (x < 0 || y < 0 || x > r.width || y > r.height) { hide(); return; }
+      if (!lens || cur !== img) { lens?.remove(); lens = h('div', 'zero-lens'); lens.style.backgroundImage = `url("${full(img.currentSrc || img.src).replace(/"/g, '%22')}")`; document.body.append(lens); cur = img; }
+      lens.style.width = lens.style.height = size + 'px';
+      lens.style.borderRadius = s.square ? '8px' : '50%';
+      lens.style.left = e.clientX - size / 2 + 'px'; lens.style.top = e.clientY - size / 2 + 'px';
+      lens.style.backgroundSize = `${r.width * zoom}px ${r.height * zoom}px`;
+      lens.style.backgroundPosition = `${-(x * zoom - size / 2)}px ${-(y * zoom - size / 2)}px`;
+    };
+    const onMove = (e: MouseEvent) => { const img = target(e.target); if (!img || (s.hold && !held)) { if (lens) hide(); return; } draw(e, img); };
+    const onWheel = (e: WheelEvent) => {
+      const img = target(e.target); if (!img || !lens) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.shiftKey) size = Math.max(80, Math.min(600, size * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+      else zoom = Math.max(1.2, Math.min(12, zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+      draw(e, img);
+    };
+    const onDown = (e: MouseEvent) => { if (e.button === 0 && target(e.target)) { held = true; if (s.hold) { e.preventDefault(); onMove(e); } } };
+    const onUp = () => { held = false; if (s.hold) hide(); };
+    plugins.imageZoom = {
+      start(next) {
+        s = next; zoom = Number(s.zoom) || 2;
+        setCss('imageZoom', '.zero-lens{position:fixed;z-index:100003;pointer-events:none;background-repeat:no-repeat;background-color:#000;box-shadow:0 0 0 2px rgba(255,255,255,.85),0 8px 24px rgba(0,0,0,.5)}');
+        document.addEventListener('mousemove', onMove, true); document.addEventListener('wheel', onWheel, { capture: true, passive: false });
+        document.addEventListener('mousedown', onDown, true); document.addEventListener('mouseup', onUp, true); window.addEventListener('blur', hide);
+      },
+      stop() {
+        document.removeEventListener('mousemove', onMove, true); document.removeEventListener('wheel', onWheel, true);
+        document.removeEventListener('mousedown', onDown, true); document.removeEventListener('mouseup', onUp, true); window.removeEventListener('blur', hide);
+        hide(); setCss('imageZoom', null);
+      },
+    };
+  }
+
+  // PictureInPicture
+  {
+    const PIP = 'M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm1 2v10h16V7H4Zm8 4h7v5h-7v-5Z';
+    const pass = () => {
+      if (!(document as any).pictureInPictureEnabled) return;
+      for (const v of document.querySelectorAll<HTMLVideoElement>('[id^="message-accessories-"] video')) {
+        const box = v.parentElement;
+        if (!box || box.querySelector(':scope > .zero-pip')) continue;
+        if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
+        const b = el('button', { type: 'button', class: 'zero-pip', title: 'Picture in picture', 'aria-label': 'Picture in picture', onclick: (e: MouseEvent) => {
+          e.preventDefault(); e.stopPropagation();
+          const doc = document as any;
+          (doc.pictureInPictureElement === v ? doc.exitPictureInPicture() : (v as any).requestPictureInPicture()).catch(() => toast('Picture in picture is not available for this video.'));
+        } });
+        b.append(svgOf(PIP, 18));
+        box.append(b);
+      }
+    };
+    plugins.pictureInPicture = {
+      start() { ensureUiCss(); setCss('pictureInPicture', '.zero-pip{position:absolute;top:8px;left:8px;z-index:2;width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:6px;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;opacity:0;transition:opacity .15s}:hover>.zero-pip,.zero-pip:focus-visible{opacity:1}'); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-pip').forEach((x) => x.remove()); setCss('pictureInPicture', null); releaseUi(); },
+    };
+  }
+
+  // ServerInfo: a tab of the ZERO panel about the server you are in
+  {
+    let off: (() => void) | null = null;
+    const created = (id: string) => new Date(Math.floor(Number(id) / 4194304) + 1420070400000);
+    const render = (host: HTMLElement) => {
+      const gid = store('SelectedGuildStore')?.getGuildId?.() ?? null;
+      const g = gid ? store('GuildStore')?.getGuild?.(gid) : null;
+      if (!g) { host.append(el('div', { class: 'zero-empty', text: 'Open a server to see its info.' })); return; }
+      const owner = g.ownerId ? store('UserStore')?.getUser?.(g.ownerId) : null;
+      const chans = store('GuildChannelStore')?.getChannels?.(gid);
+      const text = (chans?.SELECTABLE ?? []).length; const voice = (chans?.VOCAL ?? []).length;
+      const roles = store('GuildRoleStore')?.getSortedRoles?.(gid)?.length ?? Object.keys(store('GuildStore')?.getRoles?.(gid) ?? g.roles ?? {}).length;
+      const emojis = store('EmojiStore')?.getGuildEmoji?.(gid)?.length ?? null;
+      const joined = store('GuildMemberStore')?.getMember?.(gid, me())?.joinedAt;
+      const rows: [string, string][] = [
+        ['Owner', owner ? `${owner.globalName ?? owner.username} (@${owner.username})` : g.ownerId ?? '?'],
+        ['Created', created(g.id).toLocaleString()],
+        ['You joined', joined ? new Date(joined).toLocaleString() : '?'],
+        ['Members', String(store('GuildMemberCountStore')?.getMemberCount?.(gid) ?? '?')],
+        ['Channels', `${text} text · ${voice} voice`],
+        ['Roles', String(roles || '?')],
+        ['Emojis', emojis === null ? '?' : String(emojis)],
+        ['Boosts', `${g.premiumSubscriberCount ?? 0} (level ${g.premiumTier ?? 0})`],
+        ['Verification level', ['None', 'Low', 'Medium', 'High', 'Highest'][g.verificationLevel] ?? String(g.verificationLevel ?? '?')],
+        ['Language', g.preferredLocale ?? '?'],
+        ['Vanity link', g.vanityURLCode ? 'discord.gg/' + g.vanityURLCode : '—'],
+      ];
+      const icon = g.icon ? el('img', { src: `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.${String(g.icon).startsWith('a_') ? 'gif' : 'png'}?size=128`, alt: '', style: 'width:64px;height:64px;border-radius:16px' }) : null;
+      host.append(
+        el('div', { class: 'zero-row', style: 'gap:12px' }, icon, el('div', {}, el('div', { style: 'font-size:18px;font-weight:700', text: g.name }), el('div', { class: 'zero-muted', text: g.description ?? '' }))),
+        el('div', { class: 'zero-card' }, ...rows.map(([k, v]) => el('div', { class: 'zero-row', style: 'justify-content:space-between;gap:12px' }, el('span', { class: 'zero-muted', text: k }), el('span', { style: 'text-align:right;overflow-wrap:anywhere', text: v })))),
+        el('div', { class: 'zero-actions' },
+          el('button', { type: 'button', class: 'zero-btn small', text: 'Copy server ID', onclick: () => copy(g.id) }),
+          g.icon ? el('button', { type: 'button', class: 'zero-btn small ghost', text: 'Open icon', onclick: () => window.open(`https://cdn.discordapp.com/icons/${g.id}/${g.icon}.${String(g.icon).startsWith('a_') ? 'gif' : 'png'}?size=4096`, '_blank') }) : null),
+        ...((g.features?.size ?? g.features?.length) ? [el('div', { class: 'zero-muted', text: 'Features: ' + [...(g.features as Iterable<string>)].map((f) => f.toLowerCase().replace(/_/g, ' ')).join(', ') })] : []));
+    };
+    plugins.serverInfo = {
+      start() { ensureUiCss(); addTab('serverInfo', { label: 'Server', render }); off = on('CHANNEL_SELECT', () => window.setTimeout(() => refreshHub('serverInfo'))); },
+      stop() { off?.(); off = null; removeTab('serverInfo'); },
+    };
+  }
+
+  // ================================================================== second batch
+
+  // ---- entries in Discord's own user right-click menu (names, avatars, member list, DMs)
+  type UserItem = { label: string; run: (uid: string, guildId: string | null, x: number, y: number) => void; when?: (uid: string, guildId: string | null) => boolean };
+  const userItems = new Map<string, UserItem[]>();
+  let userWatch = 0;
+  const userAt = (t: Element | null): string | null => fiberFind(t, (p) => (typeof p?.user?.id === 'string' ? p.user.id : typeof p?.userId === 'string' && /^\d{15,22}$/.test(p.userId) ? p.userId : null), 40);
+  function onUserMenu(e: MouseEvent): void {
+    const uid = userAt(e.target as Element | null);
+    if (!uid) return;
+    const guildId = store('SelectedGuildStore')?.getGuildId?.() ?? null;
+    const x = e.clientX, y = e.clientY;
+    cancelAnimationFrame(userWatch);
+    let tries = 0;
+    const look = () => {
+      const menu = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!menu || menu.querySelector('.zero-umi') || !/user/i.test(menu.id)) { if (++tries < 30) userWatch = requestAnimationFrame(look); return; }
+      const sample = menu.querySelector<HTMLElement>('[role="menuitem"]');
+      const scroller = sample?.closest('[role="group"]')?.parentElement ?? menu;
+      const group = el('div', { role: 'group', class: 'zero-mgroup' });
+      for (const items of userItems.values()) for (const it of items) {
+        if (it.when && !it.when(uid, guildId)) continue;
+        const b = el('div', { role: 'menuitem', tabindex: '-1', class: (sample?.className ?? '').replace(/\bfocused_\S*/g, '') + ' zero-mi zero-umi' },
+          el('div', { class: sample?.querySelector('[class*="label_"]')?.className ?? '', text: it.label }));
+        b.addEventListener('click', (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+          window.setTimeout(() => it.run(uid, guildId, x, y), 30);
+        });
+        group.append(b);
+      }
+      if (!group.children.length) return;
+      const sep = menu.querySelector('[class*="separator_"]');
+      if (sep) scroller.append(sep.cloneNode(true) as HTMLElement);
+      scroller.append(group);
+    };
+    userWatch = requestAnimationFrame(look);
+  }
+  function addUserMenu(id: string, items: UserItem[]): void {
+    ensureUiCss();
+    if (!userItems.size) document.addEventListener('contextmenu', onUserMenu, true);
+    userItems.set(id, items);
+  }
+  function removeUserMenu(id: string): void {
+    userItems.delete(id);
+    if (!userItems.size) document.removeEventListener('contextmenu', onUserMenu, true);
+    releaseUi();
+  }
+  const userOf = (uid: string): any => store('UserStore')?.getUser?.(uid) ?? null;
+  const memberOf = (gid: string | null, uid: string): any => (gid ? store('GuildMemberStore')?.getMember?.(gid, uid) ?? null : null);
+  const snowflakeTime = (id: string) => Math.floor(Number(id) / 4194304) + 1420070400000;
+  const avatarUrl = (u: any, size = 4096): string => {
+    if (u?.avatar) return `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.${String(u.avatar).startsWith('a_') ? 'gif' : 'png'}?size=${size}`;
+    return `https://cdn.discordapp.com/embed/avatars/${Math.floor(Number(u?.id ?? 0) / 4194304) % 6}.png`;
+  };
+  const listPopup = (x: number, y: number, title: string, rows: Node[], empty: string) => {
+    const body = el('div', { style: 'display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto' }, ...(rows.length ? rows : [el('div', { class: 'zero-muted', text: empty })]));
+    popup(x, y, title, body);
+  };
+
+  // ViewIcons: a full-size viewer inside Discord
+  {
+    let box: HTMLElement | null = null;
+    const close = () => { box?.remove(); box = null; document.removeEventListener('keydown', key, true); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+    const view = (url: string, title: string) => {
+      close();
+      const img = el('img', { src: url, alt: title, style: 'max-width:90vw;max-height:80vh;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.6);object-fit:contain' });
+      box = el('div', { class: 'zero-ui zero-viewer', role: 'dialog', 'aria-label': title, onclick: (e: MouseEvent) => { if (e.target === box) close(); } },
+        img, el('div', { class: 'zero-actions', style: 'justify-content:center' },
+          el('b', { text: title, style: 'align-self:center;margin-right:8px' }),
+          el('button', { type: 'button', class: 'zero-btn small primary', text: 'Save', onclick: () => { window.open(url, '_blank'); } }),
+          el('button', { type: 'button', class: 'zero-btn small', text: 'Copy link', onclick: () => copy(url) }),
+          el('button', { type: 'button', class: 'zero-btn small ghost', text: 'Close', onclick: close })));
+      document.body.append(box);
+      document.addEventListener('keydown', key, true);
+    };
+    plugins.viewIcons = {
+      start() {
+        setCss('viewIcons', '.zero-viewer{position:fixed;inset:0;z-index:100004;background:rgba(0,0,0,.78);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}');
+        addUserMenu('viewIcons', [
+          { label: 'View avatar', run: (uid) => { const u = userOf(uid); view(avatarUrl(u), (u?.globalName ?? u?.username ?? 'User') + ' · avatar'); } },
+          { label: 'View server avatar', when: (uid, g) => !!memberOf(g, uid)?.avatar, run: (uid, g) => { const m = memberOf(g, uid); view(`https://cdn.discordapp.com/guilds/${g}/users/${uid}/avatars/${m.avatar}.${String(m.avatar).startsWith('a_') ? 'gif' : 'png'}?size=4096`, 'Server avatar'); } },
+          { label: 'View banner', when: (uid) => !!(userOf(uid)?.banner ?? store('UserProfileStore')?.getUserProfile?.(uid)?.banner), run: (uid) => { const b = userOf(uid)?.banner ?? store('UserProfileStore')?.getUserProfile?.(uid)?.banner; view(`https://cdn.discordapp.com/banners/${uid}/${b}.${String(b).startsWith('a_') ? 'gif' : 'png'}?size=4096`, 'Banner'); } },
+        ]);
+      },
+      stop() { removeUserMenu('viewIcons'); close(); setCss('viewIcons', null); },
+    };
+  }
+
+  plugins.copyUserUrls = {
+    start() { addUserMenu('copyUserUrls', [{ label: 'Copy user URL', run: (uid) => copy(`https://discord.com/users/${uid}`, 'User URL copied.') }]); },
+    stop() { removeUserMenu('copyUserUrls'); },
+  };
+
+  // MutualGroupDMs
+  plugins.mutualGroupDms = {
+    start() {
+      addUserMenu('mutualGroupDms', [{ label: 'Mutual group DMs', when: (uid) => uid !== me(), run: (uid, _g, x, y) => {
+        const C = store('ChannelStore');
+        const all: any[] = Object.values(C?.getMutablePrivateChannels?.() ?? C?.getPrivateChannels?.() ?? {});
+        const groups = all.filter((c) => c?.type === 3 && (c.recipients ?? c.rawRecipients?.map((r: any) => r.id) ?? []).includes(uid));
+        listPopup(x, y, 'Mutual group DMs', groups.map((c) => {
+          const names = (c.recipients ?? []).map((id: string) => userOf(id)).filter(Boolean).map((u: any) => u.globalName ?? u.username);
+          return el('button', { type: 'button', class: 'zero-btn small ghost', style: 'text-align:left;white-space:normal', text: c.name || names.join(', ') || 'Group DM', onclick: () => { closePopup(); navigate(`/channels/@me/${c.id}`); } });
+        }), 'No group chat in common.');
+      } }]);
+    },
+    stop() { removeUserMenu('mutualGroupDms'); },
+  };
+
+  // ShowConnections
+  {
+    const LINKS: Record<string, (c: any) => string | null> = {
+      github: (c) => `https://github.com/${encodeURIComponent(c.name)}`, twitch: (c) => `https://twitch.tv/${encodeURIComponent(c.name)}`,
+      youtube: (c) => `https://youtube.com/channel/${encodeURIComponent(c.id)}`, reddit: (c) => `https://reddit.com/u/${encodeURIComponent(c.name)}`,
+      steam: (c) => `https://steamcommunity.com/profiles/${encodeURIComponent(c.id)}`, twitter: (c) => `https://x.com/${encodeURIComponent(c.name)}`,
+      spotify: (c) => `https://open.spotify.com/user/${encodeURIComponent(c.id)}`, tiktok: (c) => `https://tiktok.com/@${encodeURIComponent(c.name)}`,
+      instagram: (c) => `https://instagram.com/${encodeURIComponent(c.name)}`, bluesky: (c) => `https://bsky.app/profile/${encodeURIComponent(c.name)}`,
+      mastodon: (c) => (/^@?[\w.]+@[\w.-]+$/.test(c.name) ? `https://${c.name.split('@').pop()}/@${c.name.replace(/^@/, '').split('@')[0]}` : null),
+      domain: (c) => `https://${encodeURIComponent(c.name)}`, ebay: (c) => `https://ebay.com/usr/${encodeURIComponent(c.name)}`,
+      paypal: () => null, xbox: () => null, playstation: () => null, battlenet: () => null, riotgames: () => null, leagueoflegends: () => null, epicgames: () => null, roblox: (c) => `https://www.roblox.com/users/${encodeURIComponent(c.id)}/profile`,
+    };
+    plugins.showConnections = {
+      start() {
+        addUserMenu('showConnections', [{ label: 'Connections', run: (uid, _g, x, y) => {
+          const p = store('UserProfileStore')?.getUserProfile?.(uid);
+          const list: any[] = p?.connectedAccounts ?? [];
+          if (!p) { toast('Open their profile once (click their name), then try again.'); return; }
+          listPopup(x, y, 'Connections', list.map((c) => {
+            const href = LINKS[c.type]?.(c) ?? null;
+            const label = `${c.type[0]!.toUpperCase() + c.type.slice(1)}: ${c.name}${c.verified ? ' ✓' : ''}`;
+            return href ? el('button', { type: 'button', class: 'zero-btn small ghost', style: 'text-align:left', text: label, onclick: () => window.open(href, '_blank') })
+              : el('div', { class: 'zero-row', style: 'justify-content:space-between' }, el('span', { text: label }), el('button', { type: 'button', class: 'zero-btn small ghost', text: 'Copy', onclick: () => copy(c.name) }));
+          }), 'No connected accounts shown on their profile.');
+        } }]);
+      },
+      stop() { removeUserMenu('showConnections'); },
+    };
+  }
+
+  // PermissionsViewer
+  {
+    const NAMES = ['Create invite', 'Kick members', 'Ban members', 'Administrator', 'Manage channels', 'Manage server', 'Add reactions', 'View audit log', 'Priority speaker', 'Video', 'View channels', 'Send messages', 'Send TTS messages', 'Manage messages', 'Embed links', 'Attach files', 'Read message history', 'Mention @everyone and roles', 'Use external emojis', 'View server insights', 'Connect', 'Speak', 'Mute members', 'Deafen members', 'Move members', 'Use voice activity', 'Change nickname', 'Manage nicknames', 'Manage roles', 'Manage webhooks', 'Manage expressions', 'Use application commands', 'Request to speak', 'Manage events', 'Manage threads', 'Create public threads', 'Create private threads', 'Use external stickers', 'Send messages in threads', 'Use activities', 'Timeout members', 'View monetization analytics', 'Use soundboard', 'Create expressions', 'Create events', 'Use external sounds', 'Send voice messages', '', '', 'Create polls', 'Use external apps'];
+    const DANGER = new Set([1, 2, 3, 4, 5, 13, 27, 28, 29, 40]);
+    const rolesOf = (gid: string): Record<string, any> => {
+      const R = store('GuildRoleStore');
+      const r = R?.getRolesSnapshot?.(gid) ?? R?.getRoles?.(gid) ?? store('GuildStore')?.getRoles?.(gid) ?? store('GuildStore')?.getGuild?.(gid)?.roles ?? {};
+      return Array.isArray(r) ? Object.fromEntries(r.map((x: any) => [x.id, x])) : r;
+    };
+    const bits = (v: unknown): bigint => { try { return BigInt(String(v ?? 0)); } catch { return BigInt(0); } };
+    plugins.permissionsViewer = {
+      start() {
+        addUserMenu('permissionsViewer', [{ label: 'Permissions', when: (_u, g) => !!g, run: (uid, gid, x, y) => {
+          if (!gid) return;
+          const guild = store('GuildStore')?.getGuild?.(gid);
+          const roles = rolesOf(gid);
+          const member = memberOf(gid, uid);
+          const mine = [roles[gid], ...(member?.roles ?? []).map((id: string) => roles[id])].filter(Boolean).sort((a: any, b: any) => (b.position ?? 0) - (a.position ?? 0));
+          let total = BigInt(0);
+          for (const r of mine) total |= bits(r.permissions);
+          const owner = guild?.ownerId === uid;
+          const admin = owner || (total & (BigInt(1) << BigInt(3))) !== BigInt(0);
+          const allowed = NAMES.map((n, i) => [n, i] as const).filter(([n, i]) => n && (admin || (total & (BigInt(1) << BigInt(i))) !== BigInt(0)));
+          const body = el('div', { style: 'display:flex;flex-direction:column;gap:8px;max-height:380px;overflow:auto' },
+            owner ? el('div', { class: 'zero-tag', text: '👑 Server owner: every permission' }) : admin ? el('div', { class: 'zero-tag', text: 'Administrator: every permission' }) : null,
+            sectionTitle(`Roles (${mine.length})`),
+            el('div', { class: 'zero-chips' }, ...mine.map((r: any) => el('span', { class: 'zero-tag', style: r.colorString ? `border-left:3px solid ${r.colorString}` : '', text: r.id === gid ? '@everyone' : r.name }))),
+            sectionTitle(`Allowed (${allowed.length})`),
+            el('div', { style: 'display:flex;flex-direction:column;gap:2px' }, ...allowed.map(([n, i]) => el('div', { style: DANGER.has(i) ? 'color:var(--text-danger,#f23f43)' : '', text: '✓ ' + n }))));
+          const p = popup(x, y, (userOf(uid)?.globalName ?? userOf(uid)?.username ?? 'Member') + ' · permissions', body);
+          p.style.width = '340px';
+        } }]);
+      },
+      stop() { removeUserMenu('permissionsViewer'); },
+    };
+  }
+
+  // ---- marks next to names in chat (pronouns, timeout, owner crown): one shared pass
+  {
+    type Mark = (u: any, guildId: string | null, li: Element) => { cls: string; text?: string; title: string; svg?: string } | null;
+    const marks = new Map<string, Mark>();
+    let timer = 0;
+    const pass = () => {
+      for (const wrap of document.querySelectorAll('[id^="message-username-"]')) {
+        const li = wrap.closest('li[id^="chat-messages-"]');
+        const msg = messageAt(li);
+        const u = msg?.author;
+        const g = guildOf(msg?.channel_id ?? null);
+        const host = wrap.parentElement;
+        if (!host || !u || !li) continue;
+        for (const [id, fn] of marks) {
+          let m: ReturnType<Mark> = null;
+          try { m = fn(u, g, li); } catch { m = null; }
+          let node = host.querySelector<HTMLElement>(`:scope > .zero-mark-${id}`);
+          if (!m) { node?.remove(); continue; }
+          const sig = (m.text ?? '') + '|' + m.title;
+          if (node && node.dataset.sig === sig) continue;
+          node?.remove();
+          node = h('span', `zero-mark zero-mark-${id} ${m.cls}`, m.text);
+          node.dataset.sig = sig; node.title = m.title;
+          if (m.svg) node.prepend(svgOf(m.svg, 14));
+          wrap.after(node);
+        }
+      }
+    };
+    const CSS = '.zero-mark{display:inline-flex;align-items:center;gap:2px;margin-left:6px;font-size:12px;font-weight:500;color:var(--text-muted,#949ba4);vertical-align:baseline}.zero-mark-timeout{color:var(--text-danger,#f23f43)}.zero-mark-crown{color:#f0b232}';
+    const setMark = (id: string, fn: Mark | null) => {
+      if (fn) marks.set(id, fn); else marks.delete(id);
+      if (fn && marks.size === 1) { setCss('zeroMarks', CSS); addDom(pass); timer = window.setInterval(schedule, 30000); }
+      if (!marks.size) { removeDom(pass); clearInterval(timer); setCss('zeroMarks', null); }
+      if (!fn) document.querySelectorAll(`.zero-mark-${id}`).forEach((x) => x.remove());
+      schedule();
+    };
+    plugins.userMessagesPronouns = {
+      start() {
+        setMark('pron', (u, g) => {
+          const P = store('UserProfileStore');
+          const p = (g ? P?.getGuildMemberProfile?.(u.id, g)?.pronouns : '') || P?.getUserProfile?.(u.id)?.pronouns || '';
+          return p ? { cls: '', text: '• ' + String(p).slice(0, 40), title: 'Pronouns' } : null;
+        });
+      },
+      stop() { setMark('pron', null); },
+    };
+    const left = (t: number) => { const m = Math.ceil((t - Date.now()) / 60000); return m >= 1440 ? `${Math.round(m / 1440)}d` : m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}` : `${m}m`; };
+    plugins.showTimeoutDuration = {
+      start() {
+        setMark('timeout', (u, g) => {
+          const until = memberOf(g, u.id)?.communicationDisabledUntil;
+          const t = until ? new Date(until).getTime() : 0;
+          return t > Date.now() ? { cls: '', text: '⏱ ' + left(t), title: 'Timed out until ' + new Date(t).toLocaleString() } : null;
+        });
+      },
+      stop() { setMark('timeout', null); },
+    };
+    const CROWN = 'M5 16 3 6l5.5 4L12 4l3.5 6L21 6l-2 10H5Zm0 2h14v2H5v-2Z';
+    plugins.forceOwnerCrown = {
+      start() {
+        setMark('crown', (u, g) => (g && store('GuildStore')?.getGuild?.(g)?.ownerId === u.id ? { cls: '', title: 'Server owner', svg: CROWN } : null));
+      },
+      stop() { setMark('crown', null); },
+    };
+  }
+
+  // RoleColorEverywhere and MentionAvatars: user mentions in messages, voice channel members
+  {
+    let rc: Settings | null = null; let av = false;
+    const colorOf = (g: string | null, uid: string): string | null => memberOf(g, uid)?.colorString ?? null;
+    const pass = () => {
+      const g = store('SelectedGuildStore')?.getGuildId?.() ?? null;
+      for (const m of document.querySelectorAll<HTMLElement>('[id^="message-content-"] [class*="mention"], [id^="message-accessories-"] [class*="mention"]')) {
+        if (m.dataset.zeroUid === undefined) m.dataset.zeroUid = fiberFind(m, (p) => (typeof p?.userId === 'string' ? p.userId : typeof p?.user?.id === 'string' ? p.user.id : null), 6) ?? '';
+        const uid = m.dataset.zeroUid;
+        if (!uid) continue;
+        if (rc?.mentions) { const c = colorOf(g, uid); if (c && m.style.getPropertyValue('--zero-rc') !== c) { m.style.setProperty('--zero-rc', c); m.setAttribute('data-zero-rc', ''); } }
+        if (av && !m.querySelector(':scope > .zero-mav')) { const u = userOf(uid); if (u) m.prepend(el('img', { class: 'zero-mav', src: avatarUrl(u, 32), alt: '' })); }
+      }
+      if (rc?.voice && g) for (const row of document.querySelectorAll<HTMLElement>('[class*="voiceUser_"]')) {
+        const name = row.querySelector<HTMLElement>('[class*="usernameFont_"],[class*="username_"]');
+        const uid = name ? userIdOf(row) : null;
+        const c = uid ? colorOf(g, uid) : null;
+        if (name && c && name.style.getPropertyValue('--zero-rc') !== c) { name.style.setProperty('--zero-rc', c); name.setAttribute('data-zero-rcv', ''); }
+      }
+    };
+    const css = () => setCss('roleMentions', (rc ? '[data-zero-rc]{color:var(--zero-rc)!important;background:color-mix(in srgb,var(--zero-rc) 18%,transparent)!important}[data-zero-rcv]{color:var(--zero-rc)!important}' : '')
+      + (av ? '.zero-mav{width:16px;height:16px;border-radius:50%;vertical-align:-3px;margin-right:3px}' : '') || null);
+    const sync = () => { css(); if (rc || av) addDom(pass); else removeDom(pass); };
+    plugins.roleColorEverywhere = {
+      start(next) { rc = next; sync(); },
+      stop() { rc = null; sync(); document.querySelectorAll<HTMLElement>('[data-zero-rc],[data-zero-rcv]').forEach((x) => { x.removeAttribute('data-zero-rc'); x.removeAttribute('data-zero-rcv'); x.style.removeProperty('--zero-rc'); }); },
+    };
+    plugins.mentionAvatars = {
+      start() { av = true; sync(); },
+      stop() { av = false; sync(); document.querySelectorAll('.zero-mav').forEach((x) => x.remove()); },
+    };
+  }
+
+  // MessageLatency: time between the sender's app making the message (its nonce) and Discord receiving it
+  {
+    let s: Settings = {}; const late = new Map<string, number>();
+    const hook = (a: any) => {
+      if (a.type !== 'MESSAGE_CREATE' || a.optimistic) return a;
+      const m = a.message;
+      if (!m || typeof m.nonce !== 'string' || !/^\d{17,20}$/.test(m.nonce) || typeof m.id !== 'string') return a;
+      const d = snowflakeTime(m.id) - snowflakeTime(m.nonce);
+      if (d >= (Number(s.seconds) || 2) * 1000 && d < 3600e3) { late.set(m.id, d); while (late.size > 500) late.delete(late.keys().next().value!); schedule(); }
+      return a;
+    };
+    const pass = () => {
+      if (!late.size) return;
+      for (const li of document.querySelectorAll('li[id^="chat-messages-"]')) {
+        const r = liRef(li); const d = r ? late.get(r.messageId) : undefined;
+        if (d === undefined || li.querySelector('.zero-lat')) continue;
+        const ts = li.querySelector('time[id^="message-timestamp-"]');
+        if (!ts) continue;
+        const b = h('span', 'zero-lat' + (d >= 10000 ? ' zero-lat-bad' : ''), `⚠ ${(d / 1000).toFixed(1)} s`);
+        b.title = `This message took ${(d / 1000).toFixed(1)} seconds to reach Discord (slow connection or the sender's device).`;
+        ts.parentElement?.after(b);
+      }
+    };
+    plugins.messageLatency = {
+      start(next) { s = next; dispatcher(); hooks.add(hook); setCss('messageLatency', '.zero-lat{margin-left:6px;font-size:11px;font-weight:600;color:#f0b232}.zero-lat-bad{color:var(--text-danger,#f23f43)}'); addDom(pass); },
+      stop() { hooks.delete(hook); removeDom(pass); late.clear(); document.querySelectorAll('.zero-lat').forEach((x) => x.remove()); setCss('messageLatency', null); },
+    };
+  }
+
+  // MessageLinkEmbeds
+  {
+    const LINK = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/channels\/(@me|\d{15,22})\/(\d{15,22})\/(\d{15,22})\/?$/;
+    const pass = () => {
+      for (const content of document.querySelectorAll<HTMLElement>('[id^="message-content-"]')) {
+        const li = content.closest('li[id^="chat-messages-"]');
+        if (!li || li.querySelector(':scope .zero-mle')) continue;
+        const seen = new Set<string>();
+        let n = 0;
+        for (const a of content.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+          const m = LINK.exec(a.href);
+          if (!m || seen.has(a.href) || n >= 2) continue;
+          seen.add(a.href); n++;
+          const [, gid, cid, mid] = m as unknown as [string, string, string, string];
+          const target = store('MessageStore')?.getMessage?.(cid, mid);
+          const open = () => jump({ guildId: gid === '@me' ? null : gid, channelId: cid, messageId: mid });
+          let card: HTMLElement;
+          if (target) {
+            const u = target.author ?? {};
+            const img = (target.attachments ?? []).find((x: any) => String(x.content_type ?? '').startsWith('image/'));
+            card = el('div', { class: 'zero-ui zero-mle', role: 'button', tabindex: '0', onclick: open },
+              el('div', { class: 'zero-card-head' }, el('img', { src: avatarUrl(u, 32), alt: '', style: 'width:16px;height:16px;border-radius:50%' }), el('b', { text: nameOf(u, gid === '@me' ? null : gid) }), el('span', { text: placeName({ guildId: gid === '@me' ? null : gid, channelId: cid }) }), el('span', { class: 'zero-sp', text: target.timestamp ? when(new Date(target.timestamp).getTime()) : '' })),
+              target.content ? el('div', { class: 'zero-text', style: '-webkit-line-clamp:4', text: target.content }) : null,
+              img ? el('img', { src: img.proxy_url ?? img.url, alt: '', style: 'max-width:240px;max-height:160px;border-radius:6px;object-fit:cover' }) : null);
+          } else {
+            card = el('div', { class: 'zero-ui zero-mle' }, el('div', { class: 'zero-row' }, el('span', { class: 'zero-muted', style: 'flex:1', text: 'Linked message in ' + placeName({ guildId: gid === '@me' ? null : gid, channelId: cid }) }), el('button', { type: 'button', class: 'zero-btn small', text: 'Open', onclick: open })));
+          }
+          content.after(card);
+        }
+      }
+    };
+    plugins.messageLinkEmbeds = {
+      start() { ensureUiCss(); setCss('messageLinkEmbeds', '.zero-mle{margin:4px 0;max-width:520px;padding:8px 10px;border-left:4px solid var(--brand-500,#5865f2);border-radius:4px;background:var(--background-secondary,#2b2d31);display:flex;flex-direction:column;gap:4px;cursor:pointer}.zero-mle .zero-card-head{align-items:center}'); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-mle').forEach((x) => x.remove()); setCss('messageLinkEmbeds', null); releaseUi(); },
+    };
+  }
+
+  // iLoveSpam: Discord's "likely spammer" flag is cleared on incoming messages, so they show normally
+  {
+    const SPAMMER = 1 << 20;
+    const clean = (m: any) => { const a = m?.author; if (!a) return; for (const k of ['public_flags', 'flags', 'publicFlags']) if (typeof a[k] === 'number' && a[k] & SPAMMER) a[k] &= ~SPAMMER; };
+    const hook = (a: any) => {
+      if (a.type === 'MESSAGE_CREATE' || a.type === 'MESSAGE_UPDATE') clean(a.message);
+      else if ((a.type === 'LOAD_MESSAGES_SUCCESS' || a.type === 'LOAD_MESSAGES_AROUND_SUCCESS') && Array.isArray(a.messages)) a.messages.forEach(clean);
+      return a;
+    };
+    plugins.iLoveSpam = { start() { dispatcher(); hooks.add(hook); }, stop() { hooks.delete(hook); } };
+  }
+
+  // PinDMs: pinned direct messages in their own section above the DM list
+  {
+    const D = (): { ids: string[] } => (pdata.pinDms ??= { ids: [] });
+    const PIN = 'M16 3a1 1 0 0 1 .7 1.7L15 6.4v4.2l2.7 2.7a1 1 0 0 1-.7 1.7H13v5l-1 2-1-2v-5H7a1 1 0 0 1-.7-1.7L9 10.6V6.4L7.3 4.7A1 1 0 0 1 8 3h8Z';
+    const toggle = (id: string) => {
+      const d = D();
+      d.ids = d.ids.includes(id) ? d.ids.filter((x) => x !== id) : [...d.ids, id].slice(0, 50);
+      saveData('pinDms'); schedule();
+    };
+    const label = (ch: any): { name: string; icon: string } => {
+      if (ch.type === 1) { const u = userOf(ch.recipients?.[0] ?? ch.getRecipientId?.()); return { name: u?.globalName ?? u?.username ?? 'Direct message', icon: avatarUrl(u, 64) }; }
+      const names = (ch.recipients ?? []).map((id: string) => userOf(id)).filter(Boolean).map((u: any) => u.globalName ?? u.username);
+      return { name: ch.name || names.join(', ') || 'Group DM', icon: ch.icon ? `https://cdn.discordapp.com/channel-icons/${ch.id}/${ch.icon}.png?size=64` : 'https://cdn.discordapp.com/embed/avatars/0.png' };
+    };
+    const pass = () => {
+      // a pin button on each DM row
+      for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href^="/channels/@me/"]')) {
+        const id = a.getAttribute('href')!.split('/')[3] ?? '';
+        if (!/^\d{15,22}$/.test(id) || a.closest('.zero-pins')) continue;
+        const row = a.parentElement;
+        if (!row || row.querySelector(':scope > .zero-pinbtn')) continue;
+        if (getComputedStyle(row).position === 'static') row.style.position = 'relative';
+        const b = el('button', { type: 'button', class: 'zero-pinbtn', title: 'Pin / unpin this DM', 'aria-label': 'Pin DM', onclick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); toggle(id); } });
+        b.append(svgOf(PIN, 14)); row.append(b);
+      }
+      // the pinned section
+      const first = document.querySelector('a[href^="/channels/@me/"]:not(.zero-pins a)');
+      const header = document.querySelector('[class*="privateChannelsHeaderContainer_"]');
+      const anchor = header ?? first?.closest('li') ?? null;
+      let box = document.querySelector<HTMLElement>('.zero-pins');
+      const C = store('ChannelStore');
+      const chans = D().ids.map((id) => C?.getChannel?.(id)).filter((c: any) => c && (c.type === 1 || c.type === 3));
+      if (!anchor || !chans.length) { box?.remove(); return; }
+      const current = selectedChannelId();
+      const sig = chans.map((c: any) => c.id).join(',') + '|' + current;
+      if (box && box.dataset.sig === sig && box.nextElementSibling === anchor) return;
+      box?.remove();
+      box = el('div', { class: 'zero-ui zero-pins' }, el('div', { class: 'zero-pins-head', text: 'Pinned' }),
+        ...chans.map((c: any) => { const l = label(c); return el('a', { href: `/channels/@me/${c.id}`, class: 'zero-pin' + (c.id === current ? ' zero-pin-on' : ''), onclick: (e: MouseEvent) => { e.preventDefault(); navigate(`/channels/@me/${c.id}`); } },
+          el('img', { src: l.icon, alt: '' }), el('span', { text: l.name }),
+          el('button', { type: 'button', class: 'zero-x', title: 'Unpin', 'aria-label': 'Unpin', text: '×', onclick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); toggle(c.id); } })); }));
+      box.dataset.sig = sig;
+      anchor.before(box);
+    };
+    plugins.pinDms = {
+      start() {
+        ensureUiCss();
+        setCss('pinDms', '.zero-pins{padding:4px 0 8px;margin:0 8px}.zero-pins-head{font-size:12px;font-weight:600;text-transform:uppercase;color:var(--channels-default,#949ba4);padding:8px 8px 4px}'
+          + '.zero-pin{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:4px;color:var(--channels-default,#949ba4);text-decoration:none!important}.zero-pin:hover{background:var(--background-modifier-hover,rgba(255,255,255,.06));color:var(--interactive-hover,#dbdee1)}.zero-pin-on{background:var(--background-modifier-selected,rgba(255,255,255,.1));color:var(--interactive-active,#fff)}'
+          + '.zero-pin img{width:32px;height:32px;border-radius:50%;flex:none}.zero-pin span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.zero-pin .zero-x{opacity:0}.zero-pin:hover .zero-x{opacity:1}'
+          + '.zero-pinbtn{position:absolute;right:30px;top:50%;transform:translateY(-50%);width:20px;height:20px;display:none;place-items:center;border:0;border-radius:4px;background:none;color:var(--interactive-normal,#b5bac1);cursor:pointer;z-index:1}:hover>.zero-pinbtn{display:grid}.zero-pinbtn:hover{color:var(--interactive-hover,#dbdee1)}');
+        addDom(pass);
+      },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-pins,.zero-pinbtn').forEach((x) => x.remove()); setCss('pinDms', null); releaseUi(); },
+    };
+  }
+
+  // SpotifyShareCommands: "/track", "/album" or "/artist" sent alone becomes the link of what you are listening to
+  plugins.spotifyShareCommands = {
+    start() {
+      usePresend('spotifyShareCommands', true);
+      spotifyShare = (text) => {
+        const m = /^\s*\/(track|album|artist)\s*$/i.exec(text);
+        if (!m) return text;
+        const acts: any[] = store('PresenceStore')?.getActivities?.(me()) ?? store('LocalActivityStore')?.getActivities?.() ?? [];
+        const sp = acts.find((a) => a?.name === 'Spotify' || String(a?.party?.id ?? '').startsWith('spotify:'));
+        const kind = m[1]!.toLowerCase();
+        const id = kind === 'track' ? sp?.sync_id : kind === 'album' ? sp?.metadata?.album_id : sp?.metadata?.artist_ids?.[0];
+        if (!id) { window.setTimeout(() => toast('Nothing playing on Spotify right now (or Spotify is not linked to Discord).')); return text; }
+        return `https://open.spotify.com/${kind}/${id}`;
+      };
+    },
+    stop() { usePresend('spotifyShareCommands', false); spotifyShare = (t) => t; },
+  };
+
+  // RelationshipNotifier: a friend, a group chat or a server that removes you (not what you remove yourself)
+  {
+    let s: Settings = {}; const self = new Map<string, number>(); let wrapped: { obj: any; key: string; orig: any }[] = []; let retry = 0;
+    const mark = (id: unknown) => { if (typeof id === 'string') self.set(id, Date.now()); };
+    const mine = (id: string) => { const t = self.get(id); return !!t && Date.now() - t < 30000; };
+    const WRAP: [string[], string, (args: any[]) => unknown][] = [
+      [['removeFriend', 'removeRelationship'], 'removeFriend', (a) => a[0]], [['removeRelationship', 'blockUser'], 'removeRelationship', (a) => a[0]],
+      [['removeRelationship', 'blockUser'], 'blockUser', (a) => a[0]], [['openPrivateChannel', 'closePrivateChannel'], 'closePrivateChannel', (a) => a[0]],
+      [['leaveGuild'], 'leaveGuild', (a) => a[0]], [['deleteGuild'], 'deleteGuild', (a) => a[0]],
+    ];
+    const wrapAll = () => {
+      eachExport((v) => {
+        if (typeof v !== 'object') return false;
+        for (const [need, key, idOf] of WRAP) {
+          if (!need.every((k) => ownProp(v, k)) || wrapped.some((w) => w.obj === v && w.key === key)) continue;
+          const orig = v[key];
+          v[key] = function zeroMarked(this: any, ...args: any[]) { try { mark(idOf(args)); } catch { /* ignore */ } return orig.apply(this, args); };
+          wrapped.push({ obj: v, key, orig });
+        }
+        return false;
+      });
+    };
+    const tell = (text: string) => {
+      toast(text, [], 12000);
+      if (s.desktop) try { new Notification('ZERO', { body: text, silent: false }); } catch { /* no notification */ }
+    };
+    const hook = (a: any) => {
+      try {
+        if (a.type === 'RELATIONSHIP_REMOVE' && s.friends) {
+          const id = a.relationship?.id;
+          if (id && !mine(id) && store('RelationshipStore')?.getRelationshipType?.(id) === 1) { const u = userOf(id); tell(`${u?.globalName ?? u?.username ?? 'Someone'} is no longer your friend.`); }
+        } else if (a.type === 'GUILD_DELETE' && s.servers) {
+          const id = a.guild?.id;
+          if (id && !a.guild.unavailable && !mine(id)) { const g = store('GuildStore')?.getGuild?.(id); if (g) tell(`You are no longer in the server "${g.name}".`); }
+        } else if (a.type === 'CHANNEL_DELETE' && s.groups) {
+          const c = a.channel;
+          if (c?.type === 3 && !mine(c.id)) { const ch = store('ChannelStore')?.getChannel?.(c.id); tell(`You were removed from the group "${ch?.name || 'Group DM'}".`); }
+        }
+      } catch { /* never block Discord */ }
+      return a;
+    };
+    plugins.relationshipNotifier = {
+      start(next) {
+        s = next; wrapAll(); dispatcher(); hooks.add(hook);
+        let n = 0; retry = window.setInterval(() => { wrapAll(); if (++n >= 10) clearInterval(retry); }, 30000); // actions loaded later (leave server...)
+      },
+      stop() { hooks.delete(hook); clearInterval(retry); for (const w of wrapped) if (w.obj[w.key]?.name === 'zeroMarked') w.obj[w.key] = w.orig; wrapped = []; },
+    };
+  }
+
+  // ReadAllNotificationsButton: Discord's own bulk "mark as read"
+  {
+    let s: Settings = {};
+    const readAll = () => {
+      const R = store('ReadStateStore'); const GC = store('GuildChannelStore'); const G = store('GuildStore');
+      const channels: { channelId: string; messageId: string; readStateType: number }[] = [];
+      const add = (id: string) => { if (id && R?.hasUnread?.(id)) { const m = R.lastMessageId?.(id); if (m) channels.push({ channelId: id, messageId: m, readStateType: 0 }); } };
+      for (const gid of Object.keys(G?.getGuilds?.() ?? {})) {
+        const c = GC?.getChannels?.(gid) ?? {};
+        for (const list of [c.SELECTABLE, c.VOCAL]) for (const x of list ?? []) add(x?.channel?.id);
+        const threads = store('ActiveJoinedThreadsStore')?.getActiveJoinedThreadsForGuild?.(gid) ?? {};
+        for (const byParent of Object.values(threads) as any[]) for (const t of Object.values(byParent ?? {}) as any[]) add(t?.channel?.id ?? t?.id);
+      }
+      if (s.dms) for (const ch of Object.values(store('ChannelStore')?.getMutablePrivateChannels?.() ?? {}) as any[]) add(ch?.id);
+      if (!channels.length) { toast('Nothing to mark as read.'); return; }
+      dispatcher()?.dispatch({ type: 'BULK_ACK', context: 'APP', channels });
+      toast(`Marked ${channels.length} channel${channels.length > 1 ? 's' : ''} as read.`);
+    };
+    const pass = () => {
+      const home = document.querySelector('[data-list-item-id="guildsnav___home"]');
+      const item = home?.closest('[class*="listItem_"]');
+      if (!item || item.parentElement?.querySelector(':scope > .zero-readall')) return;
+      const b = el('button', { type: 'button', class: 'zero-readall', title: 'Mark every server as read', text: 'Read all', onclick: readAll });
+      (item.parentElement?.querySelector(':scope > .zero-sli') ?? item).after(b);
+    };
+    plugins.readAllNotificationsButton = {
+      start(next) { s = next; ensureUiCss(); setCss('readAll', '.zero-readall{display:block;margin:2px auto 8px;width:56px;padding:4px 0;border:0;border-radius:8px;background:var(--background-secondary,#2b2d31);color:var(--interactive-normal,#b5bac1);font:600 11px/1.2 var(--font-primary,sans-serif);cursor:pointer}.zero-readall:hover{background:var(--brand-500,#5865f2);color:#fff}'); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll('.zero-readall').forEach((x) => x.remove()); setCss('readAll', null); releaseUi(); },
+    };
+  }
+
+  // SecretRingToneEnabler (see zeroPlay)
+  plugins.secretRingToneEnabler = {
+    start() { secretRing = true; soundHook('secretRingToneEnabler', () => {}); },
+    stop() { secretRing = false; soundHook('secretRingToneEnabler', null); },
+  };
+
+  // BetterUploadButton: a click opens the file picker; a right click opens Discord's menu
+  {
+    const btnOf = (t: EventTarget | null) => (t as Element | null)?.closest?.('[class*="channelTextArea_"] [class*="attachButton"], [class*="channelTextArea_"] [class*="attachWrapper"] button') as HTMLElement | null;
+    const onClick = (e: MouseEvent) => {
+      if (!e.isTrusted || e.button !== 0) return;
+      const b = btnOf(e.target); if (!b) return;
+      const input = b.closest('[class*="channelTextArea_"]')?.parentElement?.querySelector<HTMLInputElement>('input[type="file"]') ?? document.querySelector<HTMLInputElement>('input.file-input[type="file"], input[type="file"][multiple]');
+      if (!input) return;
+      e.preventDefault(); e.stopPropagation();
+      input.click();
+    };
+    const onMenu = (e: MouseEvent) => { const b = btnOf(e.target); if (!b) return; e.preventDefault(); e.stopPropagation(); b.click(); };
+    plugins.betterUploadButton = {
+      start() { document.addEventListener('click', onClick, true); document.addEventListener('contextmenu', onMenu, true); },
+      stop() { document.removeEventListener('click', onClick, true); document.removeEventListener('contextmenu', onMenu, true); },
+    };
+  }
+
+  // AnonymiseFileNames: files picked with the upload button get a neutral name before Discord reads them
+  {
+    let s: Settings = {};
+    const rename = (f: File, i: number): string => {
+      const ext = /\.[A-Za-z0-9]{1,8}$/.exec(f.name)?.[0]?.toLowerCase() ?? '';
+      const d = new Date(); const p = (n: number) => String(n).padStart(2, '0');
+      const base = s.style === 'timestamp' ? `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}${i ? '_' + (i + 1) : ''}`
+        : s.style === 'image' ? (f.type.startsWith('image/') ? 'image' : f.type.startsWith('video/') ? 'video' : 'file') + (i ? '_' + (i + 1) : '')
+          : Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+      return base + ext;
+    };
+    const onChange = (e: Event) => {
+      const input = e.target as HTMLInputElement | null;
+      if (!input || input.type !== 'file' || !input.files?.length || input.closest('.zero-ui') || input.dataset.zeroAnon === '1') return;
+      try {
+        const dt = new DataTransfer();
+        Array.from(input.files).forEach((f, i) => dt.items.add(new File([f], rename(f, i), { type: f.type, lastModified: f.lastModified })));
+        input.files = dt.files;
+      } catch { /* the original names are kept */ }
+    };
+    plugins.anonymiseFileNames = {
+      start(next) { s = next; document.addEventListener('change', onChange, true); },
+      stop() { document.removeEventListener('change', onChange, true); },
+    };
+  }
+
+  // FixImagesQuality: pictures in chat load at their original resolution (still shown at the same size)
+  {
+    const pass = () => {
+      for (const img of document.querySelectorAll<HTMLImageElement>('[id^="message-accessories-"] img[src*="media.discordapp.net/attachments/"]:not([data-zero-fiq])')) {
+        let u: URL;
+        try { u = new URL(img.src); } catch { continue; }
+        img.setAttribute('data-zero-fiq', '');
+        if (!u.searchParams.has('width') && !u.searchParams.has('height')) continue;
+        u.searchParams.delete('width'); u.searchParams.delete('height');
+        if (!u.searchParams.has('format') || u.searchParams.get('format') === 'webp') u.searchParams.set('quality', 'lossless');
+        img.src = u.toString();
+      }
+    };
+    plugins.fixImagesQuality = { start() { addDom(pass); }, stop() { removeDom(pass); } };
+  }
+
+  // oneko: a cat runs after the pointer and naps when it stops
+  {
+    let cat: HTMLElement | null = null; let raf = 0; let tx = 100, ty = 100, x = 32, y = 32, still = 0, speed = 10;
+    const move = (e: MouseEvent) => { tx = e.clientX; ty = e.clientY; };
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      if (!cat || document.hidden) return;
+      const dx = tx - x - 16, dy = ty - y - 28; const dist = Math.hypot(dx, dy);
+      if (dist > 40) {
+        x += (dx / dist) * Math.min(speed, dist); y += (dy / dist) * Math.min(speed, dist); still = 0;
+        cat.dataset.state = 'run'; cat.style.setProperty('--flip', dx < 0 ? '1' : '-1');
+      } else if (++still > 240) cat.dataset.state = 'sleep'; else cat.dataset.state = 'sit';
+      cat.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+    };
+    plugins.oneko = {
+      start(s) {
+        speed = Number(s.speed) || 10;
+        setCss('oneko', '.zero-neko{position:fixed;left:0;top:0;z-index:100005;pointer-events:none;font-size:26px;line-height:1;will-change:transform}.zero-neko::before{content:"🐈";display:inline-block;transform:scaleX(var(--flip,1))}.zero-neko[data-state="run"]::before{animation:zero-neko .25s steps(2) infinite}.zero-neko[data-state="sleep"]::after{content:"💤";position:absolute;font-size:14px;left:22px;top:-10px;animation:zero-zz 2s ease-in-out infinite}@keyframes zero-neko{50%{translate:0 -2px}}@keyframes zero-zz{50%{opacity:.4;translate:2px -4px}}@media (prefers-reduced-motion:reduce){.zero-neko::before,.zero-neko::after{animation:none!important}}');
+        cat = h('div', 'zero-neko'); cat.setAttribute('aria-hidden', 'true'); document.body.append(cat);
+        document.addEventListener('mousemove', move, { passive: true }); raf = requestAnimationFrame(frame);
+      },
+      stop() { cancelAnimationFrame(raf); document.removeEventListener('mousemove', move); cat?.remove(); cat = null; setCss('oneko', null); },
+    };
+  }
+
+  // ================================================================== third batch (ideas from Equicord and BetterDiscord)
+
+  /** Read-only text tools computed in ZERO's preload (shared/textTools.ts): text in, plain lines out, same tick. */
+  function textTool(tool: 'units' | 'base64' | 'colors' | 'tones', text: string): any[] {
+    let out: any[] = [];
+    if (typeof text !== 'string' || !text || text.length > 8000) return out;
+    const take = (e: Event) => { try { const v = JSON.parse(String((e as CustomEvent).detail)); if (Array.isArray(v)) out = v; } catch { /* ignore */ } };
+    document.addEventListener('zero:text-tool-out', take);
+    try { document.dispatchEvent(new CustomEvent('zero:text-tool', { detail: JSON.stringify({ tool, text }) })); } finally { document.removeEventListener('zero:text-tool-out', take); }
+    return out;
+  }
+
+  // ---- small notes under a message (color codes, tone indicators, unit conversions): one shared pass
+  type Note = (text: string) => Node | null;
+  const notes = new Map<string, Note>();
+  let setNote: (id: string, fn: Note | null) => void = () => {};
+  {
+    const seen = new WeakMap<Element, string>();
+    const pass = () => {
+      const keys = [...notes.keys()].join(',');
+      for (const c of document.querySelectorAll<HTMLElement>('li[id^="chat-messages-"] [id^="message-content-"]')) {
+        const li = c.closest('li[id^="chat-messages-"]');
+        const text: string = messageAt(li)?.content ?? '';
+        const sig = keys + '|' + text;
+        const box = c.nextElementSibling?.classList.contains('zero-notes') ? c.nextElementSibling as HTMLElement : null;
+        if (seen.get(c) === sig && (box || !c.dataset.zeroNotes)) continue;
+        seen.set(c, sig);
+        box?.remove(); delete c.dataset.zeroNotes;
+        if (!text) continue;
+        const parts: Node[] = [];
+        for (const fn of notes.values()) { try { const n = fn(text); if (n) parts.push(n); } catch { /* skip this note */ } }
+        if (!parts.length) continue;
+        c.dataset.zeroNotes = '1';
+        c.after(el('div', { class: 'zero-notes' }, ...parts));
+      }
+    };
+    const CSS = '.zero-notes{display:flex;flex-wrap:wrap;gap:4px 6px;margin:3px 0 1px;font-size:12px;color:var(--text-muted,#949ba4)}'
+      + '.zero-note{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:10px;background:var(--background-modifier-accent,rgba(255,255,255,.07));border:0;font:inherit;color:inherit;cursor:default}'
+      + 'button.zero-note{cursor:pointer}button.zero-note:hover{color:var(--interactive-hover,#dbdee1)}.zero-note b{color:var(--text-normal,#dbdee1);font-weight:600}'
+      + '.zero-swatch{width:11px;height:11px;border-radius:3px;box-shadow:0 0 0 1px rgba(255,255,255,.25)}';
+    setNote = (id: string, fn: Note | null) => {
+      if (fn) notes.set(id, fn); else notes.delete(id);
+      if (fn && notes.size === 1) { setCss('zeroNotes', CSS); addDom(pass); }
+      if (!notes.size) { removeDom(pass); setCss('zeroNotes', null); document.querySelectorAll('.zero-notes').forEach((x) => x.remove()); document.querySelectorAll<HTMLElement>('[data-zero-notes]').forEach((x) => delete x.dataset.zeroNotes); }
+      else document.querySelectorAll<HTMLElement>('[data-zero-notes]').forEach((x) => { if (x.nextElementSibling?.classList.contains('zero-notes')) x.nextElementSibling.remove(); delete x.dataset.zeroNotes; });
+      schedule();
+    };
+  }
+
+  // MessageColors: color codes written in a message get a swatch (click to copy)
+  plugins.messageColors = {
+    start() {
+      setNote('colors', (text) => {
+        if (!text.includes('#')) return null;
+        const list = textTool('colors', text) as string[];
+        if (!list.length) return null;
+        return el('span', { class: 'zero-chips' }, ...list.map((c) => {
+          const sw = h('span', 'zero-swatch'); sw.style.background = c;
+          return el('button', { type: 'button', class: 'zero-note', title: 'Copy ' + c, onclick: () => copy(c, c + ' copied.') }, sw, el('span', { text: c }));
+        }));
+      });
+    },
+    stop() { setNote('colors', null); },
+  };
+
+  // ToneIndicators: "/j", "/srs"... explained under the message
+  plugins.toneIndicators = {
+    start() {
+      setNote('tones', (text) => {
+        if (!text.includes('/')) return null;
+        const list = textTool('tones', text) as [string, string][];
+        return list.length ? el('span', { class: 'zero-chips' }, ...list.map(([k, v]) => el('span', { class: 'zero-note', title: 'Tone indicator' }, el('b', { text: k }), el('span', { text: v })))) : null;
+      });
+    },
+    stop() { setNote('tones', null); },
+  };
+
+  // UnitConverter: metric <-> imperial, under the message and from its menu
+  {
+    const show = (r: { channelId: string; messageId: string }, x: number, y: number) => {
+      const text = store('MessageStore')?.getMessage?.(r.channelId, r.messageId)?.content ?? '';
+      const list = textTool('units', text) as string[];
+      listPopup(x, y, 'Unit conversions', list.map((l) => el('div', { text: l })), 'No measure found in this message.');
+    };
+    plugins.unitConverter = {
+      start(s) {
+        ensureUiCss();
+        addMenu('unitConverter', [{ label: 'Convert units', run: show }]);
+        if (s.inline !== false) setNote('units', (text) => {
+          if (!/\d/.test(text)) return null;
+          const list = textTool('units', text) as string[];
+          return list.length ? el('span', { class: 'zero-chips' }, ...list.map((l) => el('span', { class: 'zero-note', text: l, title: 'UnitConverter' }))) : null;
+        });
+      },
+      stop() { removeMenu('unitConverter'); setNote('units', null); releaseUi(); },
+    };
+  }
+
+  // DecodeBase64: readable text hidden in base64, from the message menu
+  plugins.decodeBase64 = {
+    start() {
+      ensureUiCss();
+      addMenu('decodeBase64', [{ label: 'Decode base64', run: (r, x, y) => {
+        const text = store('MessageStore')?.getMessage?.(r.channelId, r.messageId)?.content ?? '';
+        const list = textTool('base64', text) as string[];
+        if (!list.length) { toast('No readable base64 in this message.'); return; }
+        listPopup(x, y, 'Decoded base64', list.map((t) => el('div', { class: 'zero-card' },
+          el('div', { class: 'zero-text', text: t }),
+          el('div', { class: 'zero-actions' }, el('button', { type: 'button', class: 'zero-btn small', text: 'Copy', onclick: () => copy(t) }))),
+        ), '');
+      } }]);
+    },
+    stop() { removeMenu('decodeBase64'); releaseUi(); },
+  };
+
+  // PinIcon: pinned messages get a pin after their text and a yellow edge
+  {
+    const pass = () => {
+      for (const li of document.querySelectorAll<HTMLElement>('li[id^="chat-messages-"]')) {
+        const pinned = messageAt(li)?.pinned === true;
+        if (pinned !== li.hasAttribute('data-zero-pinned')) li.toggleAttribute('data-zero-pinned', pinned);
+      }
+    };
+    plugins.pinIcon = {
+      start() {
+        setCss('pinIcon', 'li[data-zero-pinned]>div{box-shadow:inset 2px 0 0 #f0b232}li[data-zero-pinned] [id^="message-content-"]::after{content:"📌";margin-left:4px;font-size:12px;opacity:.85}');
+        addDom(pass);
+      },
+      stop() { removeDom(pass); setCss('pinIcon', null); document.querySelectorAll('[data-zero-pinned]').forEach((x) => x.removeAttribute('data-zero-pinned')); },
+    };
+  }
+
+  // CopyUserMention
+  plugins.copyUserMention = {
+    start() { addUserMenu('copyUserMention', [{ label: 'Copy mention', run: (uid) => copy(`<@${uid}>`, 'Mention copied.') }]); },
+    stop() { removeUserMenu('copyUserMention'); },
+  };
+
+  // HideMessages: hide a message on your screen until ZERO restarts (nothing is deleted)
+  {
+    const hidden = new Set<string>();
+    const css = () => setCss('hideMessages', hidden.size ? [...hidden].map((k) => `#chat-messages-${k}`).join(',') + '{display:none!important}' : null);
+    plugins.hideMessages = {
+      start() {
+        ensureUiCss();
+        addMenu('hideMessages', [{ label: 'Hide message', run: (r) => {
+          const k = `${r.channelId}-${r.messageId}`;
+          hidden.add(k); css();
+          toast('Message hidden on your screen until ZERO restarts.', [
+            { label: 'Undo', run: () => { hidden.delete(k); css(); } },
+            { label: `Show all (${hidden.size})`, run: () => { hidden.clear(); css(); } },
+          ]);
+        } }]);
+      },
+      stop() { removeMenu('hideMessages'); hidden.clear(); css(); releaseUi(); },
+    };
+  }
+
+  // CompleteTimestamps: your own time format in chat (the original text stays for screen readers)
+  {
+    let s: Settings = {};
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    const fmt = (d: Date, header: boolean): string => {
+      const hm = `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+      const hms = `${hm}:${p2(d.getSeconds())}`;
+      const ymd = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+      switch (s.format) {
+        case 'seconds': return hms;
+        case 'iso': return header ? `${ymd} ${hm}` : hm;
+        case 'full': return header ? d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : hms;
+        default: return hm;
+      }
+    };
+    const pass = () => {
+      for (const t of document.querySelectorAll<HTMLElement>('li[id^="chat-messages-"] time[datetime]')) {
+        const d = new Date(t.getAttribute('datetime') ?? '');
+        if (Number.isNaN(d.getTime())) continue;
+        const v = fmt(d, !!t.closest('[class*="header_"]'));
+        if (t.getAttribute('data-zero-time') !== v) t.setAttribute('data-zero-time', v);
+      }
+    };
+    plugins.completeTimestamps = {
+      start(next) {
+        s = next;
+        setCss('completeTimestamps', 'time[data-zero-time]{font-size:0!important;letter-spacing:0!important}time[data-zero-time]::after{content:attr(data-zero-time);font-size:.75rem}[class*="header_"] time[data-zero-time]::after{font-size:.75rem}');
+        addDom(pass);
+      },
+      stop() { removeDom(pass); setCss('completeTimestamps', null); document.querySelectorAll('[data-zero-time]').forEach((x) => x.removeAttribute('data-zero-time')); },
+    };
+  }
+
+  // FullVCPFP, NoRoleHeaders: style only
+  plugins.fullVcPfp = {
+    start() {
+      setCss('fullVcPfp', '[class*="videoGrid_"] [class*="tile_"] [class*="avatarWrapper_"],[class*="videoGrid_"] [class*="tile_"] [class*="avatarContainer_"]{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;margin:0!important;border-radius:inherit!important;transform:none!important}'
+        + '[class*="videoGrid_"] [class*="tile_"] [class*="avatarWrapper_"] img,[class*="videoGrid_"] [class*="tile_"] [class*="avatarContainer_"] img,[class*="videoGrid_"] [class*="tile_"] [class*="avatarWrapper_"] [class*="avatar_"],[class*="videoGrid_"] [class*="tile_"] [class*="avatarContainer_"] [class*="avatar_"]{width:100%!important;height:100%!important;border-radius:0!important;object-fit:cover!important}');
+    },
+    stop() { setCss('fullVcPfp', null); },
+  };
+  plugins.noRoleHeaders = {
+    start() { setCss('noRoleHeaders', '[class*="members_"] [class*="membersGroup_"]:not(:first-child){display:none!important}[class*="members_"] [class*="membersGroup_"]:first-child{visibility:hidden;height:12px!important;min-height:0!important;padding:0!important}'); },
+    stop() { setCss('noRoleHeaders', null); },
+  };
+
+  // Declutter: no shop, Nitro, quests or discovery buttons
+  plugins.declutter = {
+    start(s) {
+      const rules: string[] = [];
+      if (s.shop !== false) rules.push('a[href="/store"]', 'a[href="/shop"]', 'a[href^="/shop?"]', '[data-list-item-id$="___nitro"]', '[data-list-item-id$="___shop"]');
+      if (s.quests !== false) rules.push('a[href="/quest-home"]', 'a[href^="/discovery/quests"]', '[data-list-item-id$="___quests"]', '[data-list-item-id$="___quest-home"]');
+      if (s.discovery) rules.push('[data-list-item-id="guildsnav___guild-discover-button"]', '[data-list-item-id="guildsnav___create-join-button"]');
+      if (s.activeNow) rules.push('[class*="nowPlayingColumn_"]');
+      const items = rules.map((r) => (r.startsWith('a[') ? `li:has(> * > ${r}),li:has(> ${r}),${r}` : `[class*="listItem_"]:has(${r}),${r}`));
+      setCss('declutter', items.length ? items.join(',') + '{display:none!important}' : null);
+    },
+    stop() { setCss('declutter', null); },
+  };
+
+  // HideChatButtons: pick which buttons the message box shows
+  {
+    let s: Settings = {};
+    const ALL = ['gift', 'gif', 'sticker', 'emoji', 'apps'];
+    const LABEL: [RegExp, string][] = [[/gift|cadeau|geschenk|regalo/i, 'gift'], [/\bgif\b/i, 'gif'], [/sticker|autocollant/i, 'sticker'], [/emoji/i, 'emoji'], [/\bapps?\b|applications?|activit/i, 'apps']];
+    const kindOf = (b: HTMLElement): string => {
+      const k = Object.keys(b).find((x) => x.startsWith('__reactFiber$'));
+      let f = k ? (b as any)[k] : null;
+      for (let i = 0; i < 6 && f; i++, f = f.return) {
+        const fk = typeof f.key === 'string' ? f.key.toLowerCase() : '';
+        if (fk) for (const a of ALL) if (fk.includes(a === 'apps' ? 'app' : a)) return a;
+      }
+      const label = b.querySelector('[aria-label]')?.getAttribute('aria-label') ?? b.getAttribute('aria-label') ?? '';
+      for (const [re, a] of LABEL) if (re.test(label)) return a;
+      return '';
+    };
+    const pass = () => {
+      for (const bar of chatBars()) for (const b of Array.from(bar.children) as HTMLElement[]) {
+        if (b.classList.contains('zero-cbtn') || b.hasAttribute('data-zero-cb')) continue;
+        b.setAttribute('data-zero-cb', kindOf(b) || 'other');
+      }
+    };
+    plugins.hideChatButtons = {
+      start(next) {
+        s = next;
+        const hide = ALL.filter((a) => s[a] === true);
+        setCss('hideChatButtons', hide.length ? hide.map((a) => `[data-zero-cb="${a}"]`).join(',') + '{display:none!important}' : null);
+        addDom(pass);
+      },
+      stop() { removeDom(pass); setCss('hideChatButtons', null); document.querySelectorAll('[data-zero-cb]').forEach((x) => x.removeAttribute('data-zero-cb')); },
+    };
+  }
+
+  // Snowfall: light snow over Discord, paused when the window is hidden
+  {
+    let cv: HTMLCanvasElement | null = null; let raf = 0; let flakes: { x: number; y: number; r: number; v: number; d: number }[] = [];
+    const size = () => { if (cv) { cv.width = innerWidth; cv.height = innerHeight; } };
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      if (!cv || document.hidden) return;
+      const g = cv.getContext('2d'); if (!g) return;
+      g.clearRect(0, 0, cv.width, cv.height);
+      g.fillStyle = 'rgba(255,255,255,.8)';
+      const t = performance.now() / 1000;
+      for (const f of flakes) {
+        f.y += f.v; f.x += Math.sin(t + f.d) * 0.4;
+        if (f.y > cv.height + 5) { f.y = -5; f.x = Math.random() * cv.width; }
+        g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.283); g.fill();
+      }
+    };
+    plugins.snowfall = {
+      start(s) {
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const n = s.amount === 'light' ? 40 : s.amount === 'blizzard' ? 220 : 100;
+        cv = el('canvas', { class: 'zero-snow', 'aria-hidden': 'true', style: 'position:fixed;inset:0;z-index:100003;pointer-events:none' }) as HTMLCanvasElement;
+        document.body.append(cv); size(); addEventListener('resize', size);
+        flakes = Array.from({ length: n }, () => ({ x: Math.random() * innerWidth, y: Math.random() * innerHeight, r: 1 + Math.random() * 2.2, v: 0.4 + Math.random() * 1.1, d: Math.random() * 6 }));
+        raf = requestAnimationFrame(frame);
+      },
+      stop() { cancelAnimationFrame(raf); removeEventListener('resize', size); cv?.remove(); cv = null; flakes = []; },
+    };
+  }
+
+  // BetterNsfwTag: an NSFW tag on age-restricted channels in the channel list
+  {
+    const pass = () => {
+      const C = store('ChannelStore');
+      for (const a of document.querySelectorAll<HTMLElement>('[data-list-item-id^="channels___"]')) {
+        const id = a.getAttribute('data-list-item-id')!.slice(11);
+        const nsfw = /^\d{15,22}$/.test(id) && C?.getChannel?.(id)?.nsfw === true;
+        const tag = a.querySelector(':scope .zero-nsfw');
+        if (nsfw && !tag) (a.querySelector('[class*="name_"]') ?? a).append(h('span', 'zero-nsfw', 'NSFW'));
+        else if (!nsfw && tag) tag.remove();
+      }
+    };
+    plugins.betterNsfwTag = {
+      start() { setCss('betterNsfwTag', '.zero-nsfw{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:#da373c;color:#fff;font-size:10px;font-weight:700;line-height:15px;vertical-align:1px;letter-spacing:.02em}'); addDom(pass); },
+      stop() { removeDom(pass); setCss('betterNsfwTag', null); document.querySelectorAll('.zero-nsfw').forEach((x) => x.remove()); },
+    };
+  }
+
+  // FontLoader: any font installed on this computer for Discord's text and code
+  {
+    const clean = (v: unknown) => (typeof v === 'string' && /^[\p{L}\p{N} ._-]{1,60}$/u.test(v.trim()) ? v.trim() : '');
+    plugins.fontLoader = {
+      start(s) {
+        const text = clean(s.font); const code = clean(s.code);
+        const rules: string[] = [];
+        if (text) rules.push(`--font-primary:"${text}",var(--zero-font-fallback,"gg sans","Segoe UI",sans-serif)!important;--font-display:"${text}","gg sans","Segoe UI",sans-serif!important;--font-headline:"${text}","gg sans",sans-serif!important`);
+        if (code) rules.push(`--font-code:"${code}",Consolas,"Andale Mono WT","Andale Mono",monospace!important`);
+        setCss('fontLoader', rules.length ? `:root,.theme-dark,.theme-light,.theme-midnight,.theme-darker{${rules.join(';')}}` + (code ? `code,pre,[class*="codeBlock"],.hljs{font-family:"${code}",Consolas,monospace!important}` : '') : null);
+      },
+      stop() { setCss('fontLoader', null); },
+    };
+  }
+
+  // ServerCounter / OnlineFriendCount: under the home button in the server list
+  {
+    let s: Settings = {}; let offs: (() => void)[] = []; let timer = 0;
+    const counts = () => {
+      const R = store('RelationshipStore'); const P = store('PresenceStore');
+      const friends: string[] = R?.getFriendIDs?.() ?? [];
+      const online = friends.filter((id) => { const st = P?.getStatus?.(id); return st && st !== 'offline' && st !== 'invisible'; }).length;
+      const servers = store('GuildStore')?.getGuildCount?.() ?? Object.keys(store('GuildStore')?.getGuilds?.() ?? {}).length;
+      return { online, friends: friends.length, servers };
+    };
+    const pass = () => {
+      const home = document.querySelector('[data-list-item-id="guildsnav___home"]');
+      const item = home?.closest('[class*="listItem_"]');
+      if (!item?.parentElement) return;
+      let box = item.parentElement.querySelector<HTMLElement>(':scope > .zero-counts');
+      if (!box) { box = h('div', 'zero-counts'); item.after(box); }
+      const c = counts();
+      const lines: [string, string, () => void][] = [];
+      if (s.friends !== false) lines.push([`${c.online} online`, `${c.online} of your ${c.friends} friends are online`, () => navigate('/channels/@me')]);
+      if (s.servers !== false) lines.push([`${c.servers} servers`, `You are in ${c.servers} servers`, () => {}]);
+      const sig = lines.map((l) => l[0]).join('|');
+      if (box.dataset.sig === sig) return;
+      box.dataset.sig = sig;
+      box.replaceChildren(...lines.map(([t, title, run]) => el('button', { type: 'button', class: 'zero-count', title, text: t, onclick: run })));
+    };
+    plugins.serverCounter = {
+      start(next) {
+        s = next;
+        setCss('serverCounter', '.zero-counts{display:flex;flex-direction:column;align-items:center;gap:2px;margin:2px 0 6px}.zero-count{border:0;background:none;padding:0;color:var(--text-muted,#949ba4);font:600 10px/1.3 var(--font-primary,sans-serif);text-transform:uppercase;letter-spacing:.02em;cursor:pointer;white-space:nowrap}.zero-count:hover{color:var(--interactive-hover,#dbdee1)}');
+        addDom(pass);
+        offs = ['PRESENCE_UPDATES', 'RELATIONSHIP_ADD', 'RELATIONSHIP_REMOVE', 'GUILD_CREATE', 'GUILD_DELETE'].map((t) => on(t, schedule));
+        timer = window.setInterval(schedule, 60000);
+      },
+      stop() { removeDom(pass); offs.forEach((f) => f()); offs = []; clearInterval(timer); setCss('serverCounter', null); document.querySelectorAll('.zero-counts').forEach((x) => x.remove()); },
+    };
+  }
+
+  // MediaPlaybackSpeed: videos, voice messages and audio in chat play at the speed you pick
+  {
+    let rate = 1;
+    const pass = () => {
+      for (const m of document.querySelectorAll<HTMLMediaElement>('[id^="message-accessories-"] video:not([data-zero-rate]), [id^="message-accessories-"] audio:not([data-zero-rate])')) {
+        m.setAttribute('data-zero-rate', '');
+        m.defaultPlaybackRate = rate; m.playbackRate = rate;
+      }
+    };
+    plugins.mediaPlaybackSpeed = {
+      start(s) { rate = Math.max(0.25, Math.min(3, Number(s.speed) || 1)); addDom(pass); },
+      stop() { removeDom(pass); document.querySelectorAll<HTMLMediaElement>('[data-zero-rate]').forEach((m) => { m.removeAttribute('data-zero-rate'); m.defaultPlaybackRate = 1; m.playbackRate = 1; }); },
+    };
+  }
+
+  // KeyboardSounds: a soft click when you type in Discord (made on the fly, no sound files)
+  {
+    let ctx: AudioContext | null = null; let s: Settings = {};
+    const click = (big: boolean) => {
+      try {
+        ctx ??= new AudioContext();
+        if (ctx.state === 'suspended') void ctx.resume();
+        const t = ctx.currentTime; const len = big ? 0.06 : 0.035;
+        const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * len), ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, s.style === 'typewriter' ? 2 : 4);
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const f = ctx.createBiquadFilter();
+        f.type = 'bandpass'; f.frequency.value = (s.style === 'typewriter' ? 2600 : s.style === 'mechanical' ? 1800 : 1200) * (big ? 0.7 : 1) * (0.92 + Math.random() * 0.16); f.Q.value = s.style === 'soft' ? 0.8 : 1.6;
+        const g = ctx.createGain(); g.gain.value = (Number(s.volume) || 40) / 100 * (big ? 0.9 : 0.6);
+        src.connect(f).connect(g).connect(ctx.destination); src.start(t);
+      } catch { /* no sound */ }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || !e.isTrusted) return;
+      const t = e.target as Element | null;
+      if (!t?.closest?.('[contenteditable="true"], textarea, input[type="text"], input[type="search"], input:not([type])')) return;
+      if (e.key.length !== 1 && !['Backspace', 'Enter', 'Delete'].includes(e.key)) return;
+      click(e.key === 'Enter' || e.key === ' ' || e.key === 'Backspace');
+    };
+    plugins.keyboardSounds = {
+      start(next) { s = next; document.addEventListener('keydown', onKey, true); },
+      stop() { document.removeEventListener('keydown', onKey, true); void ctx?.close(); ctx = null; },
+    };
+  }
+
+  // KeywordNotify: a toast when a message contains one of your words, wherever it is posted
+  {
+    let rules: RegExp[] = []; let s: Settings = {}; let off: (() => void) | null = null;
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const build = (list: unknown): RegExp[] => (Array.isArray(list) ? list : []).flatMap((raw) => {
+      const v = String(raw).trim(); if (!v) return [];
+      const re = /^\/(.{1,200})\/([imsu]*)$/.exec(v);
+      try { return [re ? new RegExp(re[1]!, re[2]!.includes('i') ? re[2]! : re[2]! + 'i') : new RegExp(`(^|[^\\p{L}\\p{N}])${esc(v)}($|[^\\p{L}\\p{N}])`, 'iu')]; } catch { return []; }
+    });
+    const onMessage = (a: any) => {
+      const m = a.message;
+      if (!m || a.optimistic || !rules.length || typeof m.content !== 'string' || !m.author || m.author.id === me() || (m.author.bot && !s.bots)) return;
+      if (store('RelationshipStore')?.isBlocked?.(m.author.id)) return;
+      if (m.channel_id === selectedChannelId() && document.hasFocus()) return;
+      if (!rules.some((r) => r.test(m.content))) return;
+      const ch = store('ChannelStore')?.getChannel?.(m.channel_id);
+      const g = ch?.guild_id ? store('GuildStore')?.getGuild?.(ch.guild_id) : null;
+      const where = g ? `${g.name} › #${ch.name}` : ch?.name || 'a DM';
+      const text = `${nameOf(m.author, ch?.guild_id ?? null)} in ${where}: ${m.content.slice(0, 120)}`;
+      toast(text, [{ label: 'Jump', run: () => jump({ channelId: m.channel_id, messageId: m.id, guildId: ch?.guild_id ?? null }) }], 12000);
+      if (s.desktop) try { new Notification('ZERO · keyword', { body: text, silent: true }); } catch { /* none */ }
+    };
+    plugins.keywordNotify = {
+      start(next) { s = next; rules = build(s.keywords); ensureUiCss(); off = on('MESSAGE_CREATE', onMessage); },
+      stop() { off?.(); off = null; rules = []; },
+    };
+  }
+
+  // FriendNotifications: a toast when a friend comes online (or goes offline)
+  {
+    let s: Settings = {}; let off: (() => void) | null = null; let since = 0;
+    const last = new Map<string, string>();
+    const watched = (uid: string): boolean => {
+      const list = (Array.isArray(s.only) ? s.only : []).map((x: string) => String(x).trim().toLowerCase()).filter(Boolean);
+      if (!list.length) return true;
+      const u = userOf(uid);
+      return list.includes(uid) || list.includes(String(u?.username ?? '').toLowerCase()) || list.includes(String(u?.globalName ?? '').toLowerCase());
+    };
+    const onPresence = (a: any) => {
+      const R = store('RelationshipStore');
+      for (const up of a.updates ?? []) {
+        const uid = up?.user?.id; const st = String(up?.status ?? '');
+        if (!uid || !st || R?.getRelationshipType?.(uid) !== 1) continue;
+        const was = last.get(uid) ?? (store('PresenceStore')?.getStatus?.(uid) ?? 'offline');
+        last.set(uid, st);
+        if (Date.now() - since < 30000 || !watched(uid)) continue; // the first wave after starting is not news
+        const name = nameOf(userOf(uid), null);
+        let text = '';
+        if (was === 'offline' && st !== 'offline' && s.online !== false) text = `${name} is now online.`;
+        else if (was !== 'offline' && st === 'offline' && s.offline) text = `${name} went offline.`;
+        if (!text) continue;
+        toast(text, st !== 'offline' ? [{ label: 'Message', run: () => { const dm = store('ChannelStore')?.getDMFromUserId?.(uid); if (dm) navigate(`/channels/@me/${dm}`); else navigate('/channels/@me'); } }] : [], 8000);
+        if (s.desktop) try { new Notification('ZERO', { body: text, silent: true }); } catch { /* none */ }
+      }
+    };
+    plugins.friendNotifications = {
+      start(next) { s = next; since = Date.now(); last.clear(); ensureUiCss(); off = on('PRESENCE_UPDATES', onPresence); },
+      stop() { off?.(); off = null; last.clear(); },
+    };
+  }
+
+  // RecentDMSwitcher: Ctrl+Tab goes to the DM you used before (Ctrl+Shift+Tab the other way)
+  {
+    let s: Settings = {}; let off: (() => void) | null = null;
+    let recent: string[] = []; let snap: string[] | null = null; let idx = 0;
+    const pathOf = (id: string) => { const g = guildOf(id); return `/channels/${g ?? '@me'}/${id}`; };
+    const onSelect = (a: any) => {
+      const id = a.channelId;
+      if (snap || typeof id !== 'string' || !/^\d{15,22}$/.test(id)) return;
+      if (!s.channels && a.guildId) return;
+      recent = [id, ...recent.filter((x) => x !== id)].slice(0, 20);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault(); e.stopPropagation();
+      if (!snap) { const cur = selectedChannelId(); snap = cur && recent[0] === cur ? recent.slice() : [cur ?? '', ...recent].filter(Boolean); idx = 0; }
+      if (snap.length < 2) { toast('Open another DM first: ZERO remembers the ones you visit.'); return; }
+      idx = (idx + (e.shiftKey ? -1 : 1) + snap.length) % snap.length;
+      navigate(pathOf(snap[idx]!));
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key !== 'Control' || !snap) return;
+      const id = snap[idx]; snap = null;
+      if (id) recent = [id, ...recent.filter((x) => x !== id)];
+    };
+    plugins.recentDmSwitcher = {
+      start(next) {
+        s = next; ensureUiCss();
+        const cur = selectedChannelId(); if (cur && (s.channels || !guildOf(cur))) recent = [cur];
+        off = on('CHANNEL_SELECT', onSelect);
+        document.addEventListener('keydown', onKey, true); document.addEventListener('keyup', onUp, true);
+      },
+      stop() { off?.(); off = null; document.removeEventListener('keydown', onKey, true); document.removeEventListener('keyup', onUp, true); recent = []; snap = null; },
     };
   }
 

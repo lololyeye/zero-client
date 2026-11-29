@@ -1,0 +1,16 @@
+{
+  "summary": "Plugin modes, 23 new plugins, settings in French, simpler appearance settings, and your background now shows during calls.",
+  "changes": [
+    "Settings follow Discord's language: French when Discord is in French, English otherwise. The switch happens live.",
+    "Plugins open on a new \"🔥 Popular\" tab with the plugins most people turn on first, followed by \"⭐ Useful\", then All, On and the categories. Popular plugins carry a small flame everywhere."
+  ],
+  "improvements": [
+    "Plugin modes: Basic, Gamer, Streamer, Social, Privacy, Moderator, Developer, Focus and Fun. One click turns on the plugins that fit. \"Only these\" turns the others off and can be undone, and your plugin settings are kept.",
+    "23 new plugins inspired by Equicord and BetterDiscord, including WriteUpperCase, NormalizeMessageLinks, MessageColors, ToneIndicators, UnitConverter, DecodeBase64, PinIcon, HideMessages, CompleteTimestamps, FullVCPFP, NoRoleHeaders, Declutter, HideChatButtons, Snowfall, FontLoader, ServerCounter, MediaPlaybackSpeed, KeyboardSounds, KeywordNotify, FriendNotifications and RecentDMSwitcher.",
+    "Colors: pick one color, or one of 8 ready-made ones, and ZERO builds the whole theme (dark, dim, AMOLED or light). The 4 main colors come next, and the others are folded away.",
+    "Appearance, Backgrounds and Layout show only the settings that change the most. Everything else is under \"More options\". Backgrounds has a single \"See-through panels\" slider."
+  ],
+  "fixes": [
+    "With a theme background, the top of a voice or video call and the member list on the right were black. They now show your background."
+  ]
+}

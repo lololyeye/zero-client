@@ -6,6 +6,8 @@ import { passkeyOnClick } from './passkey';
 import { zeroMediaStats } from './mediastats';
 import { customActivity, type SettingValue } from '../shared/builtins';
 import { isDataPlugin, MAX_DOC_CHARS } from '../shared/pluginData';
+import { transformOutgoing } from '../shared/outgoing';
+import { convertUnits, decodeBase64, hexColors, toneIndicators } from '../shared/textTools';
 
 interface BuiltinsPayload { plugins: Record<string, Record<string, SettingValue>>; game: { id: string; name: string; start: number } | null; data?: Record<string, unknown> }
 
@@ -46,8 +48,10 @@ if (process.argv.includes('--zero-passkey=click')) {
 // only ask for a reload; see runtime.ts. Nothing runs while every plugin is off.
 try { contextBridge.executeInMainWorld({ func: zeroRuntime }); } catch { /* plugins unavailable on this runtime */ }
 let rpcStart = 0;
+let enabled: Record<string, Record<string, SettingValue>> = {};
 function sendBuiltins(p: BuiltinsPayload | undefined): void {
   if (!p) return;
+  enabled = p.plugins ?? {};
   const plugins: Record<string, Record<string, unknown>> = { ...p.plugins };
   if (plugins.customRpc) {
     rpcStart ||= Date.now();
@@ -113,6 +117,40 @@ ipcRenderer.on('zero:rtc-req', (_e, id: number) => {
   document.dispatchEvent(new CustomEvent('zero:rtc-req'));
 });
 ipcRenderer.on('zero:builtins', (_e, p: BuiltinsPayload) => sendBuiltins(p));
+
+// ClearURLs, TextReplace, SendTimestamps, Unindent: the page hands over the text of a message being sent, gets the
+// new text back in the same tick (events are synchronous). Text in, text out: see shared/outgoing.ts.
+document.addEventListener('zero:presend', (e) => {
+  const d = (e as CustomEvent).detail;
+  if (typeof d !== 'string' || d.length > 8000) return;
+  const out = transformOutgoing(d, {
+    clearUrls: !!enabled.clearUrls, sendTimestamps: !!enabled.sendTimestamps, unindent: !!enabled.unindent,
+    writeUpperCase: !!enabled.writeUpperCase, normalizeMessageLinks: !!enabled.normalizeMessageLinks,
+    textReplace: enabled.textReplace && Array.isArray(enabled.textReplace.rules) ? enabled.textReplace.rules as string[] : undefined,
+  });
+  document.dispatchEvent(new CustomEvent('zero:presend-out', { detail: out.slice(0, 8000) }));
+});
+// UnitConverter, DecodeBase64, MessageColors, ToneIndicators: the page hands over the text of one message on screen and gets plain lines back.
+// Read-only: nothing is sent or stored (shared/textTools.ts).
+document.addEventListener('zero:text-tool', (e) => {
+  let q: { tool?: unknown; text?: unknown };
+  try { q = JSON.parse(String((e as CustomEvent).detail)); } catch { return; }
+  if (typeof q?.text !== 'string' || q.text.length > 8000) return;
+  const out = q.tool === 'units' && enabled.unitConverter ? convertUnits(q.text)
+    : q.tool === 'base64' && enabled.decodeBase64 ? decodeBase64(q.text)
+      : q.tool === 'colors' && enabled.messageColors ? hexColors(q.text)
+        : q.tool === 'tones' && enabled.toneIndicators ? toneIndicators(q.text) : [];
+  document.dispatchEvent(new CustomEvent('zero:text-tool-out', { detail: JSON.stringify(out) }));
+});
+// NoF1: F1 opens Discord's help site in the browser; NoMiddleClickPaste (Linux): no paste of the selection on middle click.
+window.addEventListener('keydown', (e) => { if (e.key === 'F1' && enabled.noF1) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+const middle = (e: MouseEvent) => {
+  if (e.button !== 1 || !enabled.noMiddleClickPaste) return;
+  const t = e.target as Element | null;
+  if (t?.closest?.('[contenteditable="true"], textarea, input')) { e.preventDefault(); e.stopImmediatePropagation(); }
+};
+window.addEventListener('mouseup', middle, true);
+window.addEventListener('auxclick', middle, true);
 // In a call or a stream (yes/no only): ZERO stops throttling Discord meanwhile, so a hidden window never freezes it.
 document.addEventListener('zero:media', (e) => ipcRenderer.send('zero:media', (e as CustomEvent).detail === '1'));
 
@@ -151,3 +189,11 @@ ipcRenderer.invoke('zero:init').then((p: (ApplyPayload & { route: string; hint: 
   launcher.setHint(p.hint);
   sendBuiltins(p.builtins);
 }).catch(() => { /* main process unavailable: Discord keeps its default look */ });
+
+// Discord's language (the <html lang> it sets from your account), so ZERO's settings can follow it. Only the language code is sent.
+{
+  let sent = '';
+  const report = () => { const l = document.documentElement?.lang ?? ''; if (l && l !== sent) { sent = l; ipcRenderer.send('zero:locale', l); } };
+  const watch = () => { report(); new MutationObserver(report).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] }); };
+  if (document.documentElement) watch(); else document.addEventListener('DOMContentLoaded', watch, { once: true });
+}

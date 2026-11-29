@@ -265,6 +265,11 @@ export interface Anchors {
   serverIcons: string;
   /** prefix for rules that would otherwise target every element ("" for Discord, ".pv " for the preview) */
   scope: string;
+  /**
+   * Panels Discord paints with a hard-coded or frame color (the call area is pure black, the call's chat and
+   * member list use the app frame color). Inside an area with a background they become see-through.
+   */
+  seeThrough?: string;
 }
 
 /** `name_` hashed-class token, matching only at a class boundary (sidebar_ but not sidebarList_). */
@@ -299,6 +304,9 @@ export const DISCORD_ANCHORS: Anchors = {
   menus: `${cls('menu')}, ${cls('popout')}`,
   serverIcons: `nav${cls('guilds')} foreignObject`,
   scope: '',
+  // verified in Discord's stylesheets (2026-11): callContainer {background:var(--black)}, wrapper and channelChatWrapper
+  // {background:var(--background-gradient-app-frame, base-lowest)}, members {background:var(--background-gradient-chat, ...)}
+  seeThrough: [cls('callContainer'), cls('channelChatWrapper'), `${cls('wrapper')}:has(> ${cls('callContainer')})`, cls('members'), cls('membersWrap')].join(','),
 };
 
 const r3 = (x: number) => String(Math.round(x * 1000) / 1000);
@@ -423,7 +431,7 @@ export function backgroundSizeCss(l: BackgroundLayer): string {
 }
 
 /** CSS for one area background, rendered on the anchor's ::before (Discord already uses ::after on some anchors). */
-export function backgroundCss(l: BackgroundLayer, anchor: string, theme: Theme, o: Required<Pick<CompileOptions, 'assetUrl' | 'flags'>> & { missing: boolean; tints: Anchors['tints'][BgArea] }): string {
+export function backgroundCss(l: BackgroundLayer, anchor: string, theme: Theme, o: Required<Pick<CompileOptions, 'assetUrl' | 'flags'>> & { missing: boolean; tints: Anchors['tints'][BgArea]; seeThrough?: string }): string {
   const blur = o.flags.blur ? l.blur : 0;
   const pad = blur > 0 ? Math.ceil(blur * 2) : 0;
   const images: string[] = [];
@@ -451,6 +459,7 @@ export function backgroundCss(l: BackgroundLayer, anchor: string, theme: Theme, 
   const tokens = { ...surfaceTokens(theme, alpha), ...(l.area === 'settings' ? { '--zero-surface-2': 'transparent' } : {}) };
   css += `${scoped}{${decl(tokens)}${discordDecl()}}\n`;
   css += tintCss(boosted, o.tints, theme, alpha) + '\n';
+  if (o.seeThrough && l.area !== 'settings') css += `${boosted} :is(${o.seeThrough}){background:transparent!important;}\n`;
   return css;
 }
 
@@ -474,6 +483,9 @@ export function compileThemeCss(theme: Theme, opts: CompileOptions = {}): string
   const list = `html body ${a.channelList}`;
   out.push(`${list}, ${list} :is(.theme-dark,.theme-darker,.theme-light,.theme-midnight){--background-base-lowest:var(--zero-channels)!important;}`);
   out.push(`${a.serverRail}{background:var(--zero-sidebar)!important;}`);
+  // Discord paints the call area pure black whatever the theme: it takes the theme's frame color instead
+  // (transparent inside an area with a background, see backgroundCss).
+  if (a.seeThrough) out.push(`:is(${cls('callContainer')},${cls('wrapper')}:has(> ${cls('callContainer')})){background:var(--zero-bg)!important;}`);
   out.push(`${a.userPanel}{background:var(--zero-user-panel)!important;}`);
   out.push(`${a.channelTextArea}{background:var(--zero-input)!important;border-radius:var(--zero-radius-md)!important;}`);
   out.push(`${a.serverIcons}{mask:none!important;}${a.serverIcons} > *, ${a.serverIcons} img{border-radius:var(--zero-server-radius)!important;overflow:hidden;}`);
@@ -503,7 +515,7 @@ export function compileThemeCss(theme: Theme, opts: CompileOptions = {}): string
     for (const l of theme.backgrounds) {
       if (!l.enabled) continue;
       const missing = l.kind === 'image' && !!l.imageId && !!opts.missingImages?.has(l.imageId);
-      const css = backgroundCss(l, a.areas[l.area], theme, { assetUrl, flags, missing, tints: a.tints[l.area] });
+      const css = backgroundCss(l, a.areas[l.area], theme, { assetUrl, flags, missing, tints: a.tints[l.area], seeThrough: a.seeThrough });
       if (css) out.push(css.trimEnd());
     }
   }

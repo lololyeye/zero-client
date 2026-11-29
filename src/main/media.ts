@@ -21,7 +21,10 @@ function kindOf(mediaType: string): MediaKind {
   return mediaType === 'image' || mediaType === 'video' || mediaType === 'audio' ? mediaType : 'file';
 }
 
-export function attachContextMenu(wc: WebContents, isDiscordPage: (url: string) => boolean): void {
+/** Extra entries from plugins (ReverseImageSearch, CopyEmojiMarkdown), given the image under the pointer. */
+export type MenuExtras = (image: { src: string; alt: string }) => MenuItemConstructorOptions[];
+
+export function attachContextMenu(wc: WebContents, isDiscordPage: (url: string) => boolean, extras?: MenuExtras): void {
   wc.on('context-menu', (_e, p) => {
     const items: MenuItemConstructorOptions[] = [];
     const media = (p.mediaType === 'image' || p.mediaType === 'video' || p.mediaType === 'audio') && /^https:/i.test(p.srcURL) ? p.srcURL : '';
@@ -30,6 +33,10 @@ export function attachContextMenu(wc: WebContents, isDiscordPage: (url: string) 
       if (isDiscordMediaUrl(media)) items.push({ label: `${saveLabel(kind)}…`, click: () => download(wc, media) });
       if (kind === 'image') items.push({ label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) });
       items.push({ label: `Copy ${kind} link`, click: () => clipboard.writeText(originalMediaUrl(media) ?? media) });
+      if (kind === 'image' && extras) {
+        const more = extras({ src: media, alt: p.altText ?? '' });
+        if (more.length) items.push({ type: 'separator' }, ...more);
+      }
     }
     const link = /^https:/i.test(p.linkURL) && p.linkURL !== media ? p.linkURL : '';
     if (link) {

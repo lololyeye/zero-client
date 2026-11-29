@@ -5,6 +5,8 @@ import {
 import { type Config, type LayoutProfile, type PerfOptions, type PerfProfile } from '../shared/config';
 import { PERMISSIONS, type PluginInfo } from '../shared/plugin';
 import { BUILTINS, CATEGORIES, supportOn, type BuiltinDef, type SettingValue } from '../shared/builtins';
+import { modePlugins, PLUGIN_MODES, POPULAR_PLUGINS, USEFUL_PLUGINS, type PluginMode } from '../shared/modes';
+import { setLang, tr } from './i18n';
 import { contrastIssues, fixContrast, generatePalette, type PaletteMode } from '../shared/themeStudio';
 import type { Channel } from '../shared/ipc';
 import type { MediaStream, PerfSnapshot } from '../main/perf';
@@ -16,6 +18,7 @@ interface AppState {
   safeMode: boolean; version: string; electron: string; chrome: string; pluginsDir: string; perf: PerfOptions; missingImages: string[];
   update: UpdateState | null;
   platform: 'win32' | 'linux';
+  lang: 'en' | 'fr';
   workspaces: { id: string; name: string; themeId: string; layoutId: string; profile: string; plugins: number }[];
 }
 declare global { interface Window { zero: { invoke(c: Channel, ...a: unknown[]): Promise<{ ok: boolean; data?: any; error?: string }>; onState(cb: (s: AppState) => void): () => void; onUpdate(cb: (s: UpdateState) => void): () => void } } }
@@ -334,15 +337,39 @@ const COLOR_HELP: Record<keyof Theme['colors'], [string, string]> = {
   bubble: ['Message bubbles', 'Card behind each message.'],
 };
 
+/** A folded block for the options most people never need: the page stays short. */
+const moreOpen = new Set<string>();
+const more = (title: string, ...kids: Child[]) => {
+  const d = h('details', { class: 'more', open: moreOpen.has(title) }, h('summary', {}, title), h('div', { class: 'more-body' }, ...kids));
+  d.addEventListener('toggle', () => { if (d.open) moreOpen.add(title); else moreOpen.delete(title); });
+  return d;
+};
+const colorTile = (k: keyof Theme['colors']) => h('div', { class: 'ctile' },
+  colorInput(draft.colors[k], (v) => edit(() => { draft.colors[k] = v; }), COLOR_HELP[k][0], false),
+  h('div', { class: 'txt' }, h('div', { class: 't' }, COLOR_HELP[k][0]), h('div', { class: 'd', title: COLOR_HELP[k][1] }, COLOR_HELP[k][1])));
+const MAIN_COLORS: (keyof Theme['colors'])[] = ['accent', 'surface1', 'channelList', 'text'];
+
+/** One click palettes: the whole theme from one color (the same generator as ThemeStudio). */
+let quickMode: PaletteMode = 'dark';
+const QUICK_COLORS = ['#5865f2', '#3ba55c', '#eb459e', '#f0b232', '#ed4245', '#00a8fc', '#9b59b6', '#1abc9c'];
+function quickPalette(): HTMLElement {
+  const apply = (c: string) => { edit(() => { draft.colors = generatePalette(c, c, quickMode, draft.colors); }); render(); toast('Palette generated'); };
+  return h('div', {},
+    h('div', { class: 'actions', style: 'margin:0 0 10px' }, seg(quickMode, [['dark', 'Dark'], ['dim', 'Dim'], ['amoled', 'AMOLED'], ['light', 'Light']], (v) => { quickMode = v; })),
+    h('div', { class: 'swatches' }, ...QUICK_COLORS.map((c) => h('button', { class: 'swatch', style: { background: c }, title: c, 'aria-label': `Palette from ${c}`, onclick: () => apply(c) })),
+      h('label', { class: 'swatch pick', title: 'Your own color' }, '+', h('input', { type: 'color', value: draft.colors.accent, onchange: (e: Event) => apply((e.target as HTMLInputElement).value), 'aria-label': 'Your own color' }))));
+}
+
 sect('colors', 'Colors', 'Appearance', 'color palette accent text sidebar chat background button border hover scrollbar input modal menu', () => {
-  const colorKeys = (Object.keys(COLOR_HELP) as (keyof Theme['colors'])[]).filter((k) => k !== 'bubble');
-  return page('Colors', 'Every color of the active theme. Changes show up in Discord as you pick them.',
+  const colorKeys = (Object.keys(COLOR_HELP) as (keyof Theme['colors'])[]).filter((k) => k !== 'bubble' && !MAIN_COLORS.includes(k));
+  return page('Colors', 'Pick one color and ZERO builds the whole theme around it, or change the main colors one by one.',
     previewBlock(),
-    themeStudio(),
-    h('h2', {}, 'Palette'),
-    h('div', { class: 'colors' }, ...colorKeys.map((k) => h('div', { class: 'ctile' },
-      colorInput(draft.colors[k], (v) => edit(() => { draft.colors[k] = v; }), COLOR_HELP[k][0], false),
-      h('div', { class: 'txt' }, h('div', { class: 't' }, COLOR_HELP[k][0]), h('div', { class: 'd', title: COLOR_HELP[k][1] }, COLOR_HELP[k][1]))))));
+    h('h2', {}, 'In one click'),
+    quickPalette(),
+    h('h2', {}, 'Main colors'),
+    h('div', { class: 'colors' }, ...MAIN_COLORS.map(colorTile)),
+    more('Every other color', h('div', { class: 'colors' }, ...colorKeys.map(colorTile))),
+    themeStudio());
 });
 
 /** ThemeStudio (plugin): a palette from two colors, and a readability check of the active theme. */
@@ -369,27 +396,23 @@ function themeStudio(): Child {
 // ---- Appearance ----
 sect('appearance', 'Appearance', 'Appearance', 'quick accent typography font size weight radius corners shadow blur glass animations spacing bubbles icons', () => {
   const t = draft;
-  return page('Appearance', 'Shape, type and effects of the active theme.',
-    previewBlock(),
-    h('h2', {}, 'Shape'),
+  return page('Appearance', 'The few settings that change the most. Everything else is folded below.',
     rows(
-      row('Accent color', 'Links, mentions, focus rings and unread pills.', colorInput(t.colors.accent, (v) => edit(() => { t.colors.accent = v; }), 'Accent color')),
-      row('Corner radius', 'Inputs, cards, menus and modals.', range(t.shape.radius, 0, 24, 1, (v) => edit(() => (t.shape.radius = v)), (v) => v + 'px')),
-      row('Server icon shape', '0% is square, 50% is a circle.', range(t.shape.serverIconRadius, 0, 50, 1, (v) => edit(() => (t.shape.serverIconRadius = v)), (v) => v + '%')),
+      row('Text size', 'Size of messages in chat.', range(t.type.fontSize, 11, 24, 1, (v) => edit(() => (t.type.fontSize = v)), (v) => v + 'px')),
+      row('Rounded corners', 'Inputs, cards, menus and modals.', range(t.shape.radius, 0, 24, 1, (v) => edit(() => (t.shape.radius = v)), (v) => v + 'px')),
       row('Message bubbles', 'Draw each message on its own rounded card.', toggle(!isTransparent(t.colors.bubble), (on) => edit(() => { t.colors.bubble = on ? t.colors.surface2 : 'rgba(0,0,0,0)'; }), 'Message bubbles')),
-      row('Message spacing', 'Space between messages and groups.', range(t.shape.spacing, 0.5, 2, 0.05, (v) => edit(() => (t.shape.spacing = v)), (v) => v.toFixed(2) + '×'))),
-    h('h2', {}, 'Text'),
-    rows(
-      row('Font', `Any font installed on ${OS_NAME[osOf()]}. Separate fallbacks with commas.`, h('input', { class: 'text', value: t.type.fontFamily, spellcheck: false, onchange: (e: Event) => edit(() => (t.type.fontFamily = (e.target as HTMLInputElement).value)) })),
-      row('Message size', '', range(t.type.fontSize, 11, 24, 1, (v) => edit(() => (t.type.fontSize = v)), (v) => v + 'px')),
-      row('Message weight', '', range(t.type.fontWeight, 300, 700, 100, (v) => edit(() => (t.type.fontWeight = v)))),
-      row('Names & headings weight', '', range(t.type.headingWeight, 400, 900, 100, (v) => edit(() => (t.type.headingWeight = v))))),
-    h('h2', {}, 'Effects'),
-    rows(
-      row('Shadows', 'Under menus, popouts and modals.', range(t.effects.shadow, 0, 1, 0.05, (v) => edit(() => (t.effects.shadow = v)), (v) => Math.round(v * 100) + '%')),
-      row('Menu blur', state.perf.blur ? 'Frosted menus and popouts. Uses the GPU.' : 'Your performance profile turns blur off.', range(t.effects.blur, 0, 40, 1, (v) => edit(() => (t.effects.blur = v)), (v) => (v ? v + 'px' : 'Off'))),
-      row('Glass menus', 'Stronger see-through menus, at least 12px blur.', toggle(t.effects.glass, (v) => edit(() => (t.effects.glass = v)), 'Glass menus')),
-      row('Animations', 'Turn off to make every transition in Discord instant.', toggle(t.effects.animations, (v) => edit(() => (t.effects.animations = v)), 'Animations'))));
+      row('Glass menus', 'See-through, frosted menus and popouts.', toggle(t.effects.glass, (v) => edit(() => (t.effects.glass = v)), 'Glass menus')),
+      row('Animations', 'Turn off to make every transition in Discord instant.', toggle(t.effects.animations, (v) => edit(() => (t.effects.animations = v)), 'Animations'))),
+    more('More options',
+      rows(
+        row('Server icon shape', '0% is square, 50% is a circle.', range(t.shape.serverIconRadius, 0, 50, 1, (v) => edit(() => (t.shape.serverIconRadius = v)), (v) => v + '%')),
+        row('Message spacing', 'Space between messages and groups.', range(t.shape.spacing, 0.5, 2, 0.05, (v) => edit(() => (t.shape.spacing = v)), (v) => v.toFixed(2) + '×')),
+        row('Font', `Any font installed on ${OS_NAME[osOf()]}. Separate fallbacks with commas.`, h('input', { class: 'text', value: t.type.fontFamily, spellcheck: false, onchange: (e: Event) => edit(() => (t.type.fontFamily = (e.target as HTMLInputElement).value)) })),
+        row('Message weight', '', range(t.type.fontWeight, 300, 700, 100, (v) => edit(() => (t.type.fontWeight = v)))),
+        row('Names & headings weight', '', range(t.type.headingWeight, 400, 900, 100, (v) => edit(() => (t.type.headingWeight = v)))),
+        row('Shadows', 'Under menus, popouts and modals.', range(t.effects.shadow, 0, 1, 0.05, (v) => edit(() => (t.effects.shadow = v)), (v) => Math.round(v * 100) + '%')),
+        row('Menu blur', state.perf.blur ? 'Frosted menus and popouts. Uses the GPU.' : 'Your performance profile turns blur off.', range(t.effects.blur, 0, 40, 1, (v) => edit(() => (t.effects.blur = v)), (v) => (v ? v + 'px' : 'Off'))))),
+    previewBlock());
 });
 
 // ---- Backgrounds ----
@@ -407,15 +430,14 @@ const DEFAULT_GRADIENT = { angle: 140, from: '#1c2740', to: '#2a1840' };
 sect('backgrounds', 'Backgrounds', 'Appearance', 'image wallpaper gradient blur opacity overlay brightness contrast position cover repeat scale transition chat sidebar dm direct messages settings global surface transparency', () => {
   const editor = h('div', {}, areaEditor(bgArea));
   const isSet = (a: BgArea) => draft.backgrounds.some((l) => l.area === a && l.enabled);
-  const root = page('Backgrounds', 'An image or gradient for each part of Discord. Big images are downscaled to 2560px when imported.',
+  const root = page('Backgrounds', '1. Choose where. 2. Import an image or pick a gradient. Tip: “Whole window” covers everything at once, calls included.',
     !state.perf.backgrounds ? h('div', { class: 'notice' }, h('span', { class: 'grow' }, 'Your performance profile hides backgrounds in Discord.'), btn('Open Performance', () => go('performance'), 'sm')) : null,
     state.missingImages.length ? h('div', { class: 'notice err' }, `${state.missingImages.length} image(s) used by your themes are missing on disk. Those areas only show their overlay.`) : null,
-    previewBlock(),
-    rows(row('Panel opacity', 'How solid Discord’s panels are over a background. Lower shows more of the image.',
-      range(draft.effects.transparency, 0.2, 1, 0.01, (v) => edit(() => (draft.effects.transparency = v)), (v) => Math.round(v * 100) + '%'))),
-    h('h2', {}, 'Area'),
-    seg(bgArea, BG_AREAS.map((a): [BgArea, string, Child] => [a, AREA_INFO[a][0], isSet(a) ? h('span', { class: 'pip' }) : null]), (v) => { bgArea = v; editor.replaceChildren(areaEditor(v)); }, true),
-    editor);
+    seg(bgArea, BG_AREAS.map((a): [BgArea, string, Child] => [a, AREA_INFO[a][1], isSet(a) ? h('span', { class: 'pip' }) : null]), (v) => { bgArea = v; editor.replaceChildren(areaEditor(v)); }, true),
+    editor,
+    rows(row('See-through panels', 'How much of the image shows through Discord’s panels.',
+      range(1 - draft.effects.transparency, 0, 0.8, 0.01, (v) => edit(() => (draft.effects.transparency = Math.round((1 - v) * 100) / 100)), (v) => Math.round(v * 100) + '%'))),
+    previewBlock());
   if (library === null) void call('bg:list').then((l) => { library = l; if (editor.isConnected) editor.replaceChildren(areaEditor(bgArea)); });
   return root;
 });
@@ -479,23 +501,24 @@ function areaEditor(area: BgArea) {
   const g = l.gradient;
   const repaintThumb = () => { if (l.kind === 'gradient' && l.gradient) thumb.style.backgroundImage = gradientCss(l.gradient); };
   return h('div', {}, head,
-    h('h2', {}, 'Adjust'),
     h('div', { class: 'knobs' },
       l.kind === 'gradient' && g ? knobWith('From', colorInput(g.from, (v) => { u(() => (g.from = v)); repaintThumb(); }, 'Gradient start')) : null,
       l.kind === 'gradient' && g ? knobWith('To', colorInput(g.to, (v) => { u(() => (g.to = v)); repaintThumb(); }, 'Gradient end')) : null,
       l.kind === 'gradient' && g ? knob('Angle', g.angle, 0, 360, 1, (v) => { u(() => (g.angle = v)); repaintThumb(); }, (v) => v + '°') : null,
-      l.kind === 'image' ? knobWith('Size', select(l.size, [['cover', 'Fill (crop)'], ['contain', 'Fit inside'], ['stretch', 'Stretch'], ['auto', 'Original size'], ['scale', 'Custom scale']], (v) => { u(() => (l.size = v)); render(); })) : null,
-      l.kind === 'image' ? knobWith('Repeat', select(l.repeat, [['no-repeat', 'No repeat'], ['repeat', 'Tile'], ['repeat-x', 'Tile horizontally'], ['repeat-y', 'Tile vertically']], (v) => u(() => (l.repeat = v)))) : null,
-      l.kind === 'image' && l.size === 'scale' ? knob('Scale', l.scale, 25, 400, 5, (v) => u(() => (l.scale = v)), (v) => v + '%') : null,
-      l.kind === 'image' ? knob('Horizontal position', l.posX, 0, 100, 1, (v) => u(() => (l.posX = v)), (v) => v + '%') : null,
-      l.kind === 'image' ? knob('Vertical position', l.posY, 0, 100, 1, (v) => u(() => (l.posY = v)), (v) => v + '%') : null,
-      knob('Opacity', l.opacity, 0, 1, 0.01, (v) => u(() => (l.opacity = v)), pct),
-      knob(state.perf.blur ? 'Blur' : 'Blur (off in this profile)', l.blur, 0, 40, 1, (v) => u(() => (l.blur = v)), (v) => (v ? v + 'px' : 'Off')),
-      knob('Brightness', l.brightness, 0, 2, 0.05, (v) => u(() => (l.brightness = v)), pct),
-      knob('Contrast', l.contrast, 0, 2, 0.05, (v) => u(() => (l.contrast = v)), pct),
-      knobWith('Overlay color', colorInput(l.overlay, (v) => u(() => (l.overlay = v)), `${title} overlay color`)),
-      knob('Overlay strength', l.overlayOpacity, 0, 1, 0.01, (v) => u(() => (l.overlayOpacity = v)), pct),
-      knob('Fade when switching', l.transitionMs, 0, 2000, 50, (v) => u(() => (l.transitionMs = v)), (v) => (v ? v + ' ms' : 'Instant'))));
+      knob('Darken', l.overlayOpacity, 0, 1, 0.01, (v) => u(() => (l.overlayOpacity = v)), pct),
+      knob(state.perf.blur ? 'Blur' : 'Blur (off in this profile)', l.blur, 0, 40, 1, (v) => u(() => (l.blur = v)), (v) => (v ? v + 'px' : 'Off'))),
+    more('More adjustments',
+      h('div', { class: 'knobs' },
+        l.kind === 'image' ? knobWith('Size', select(l.size, [['cover', 'Fill (crop)'], ['contain', 'Fit inside'], ['stretch', 'Stretch'], ['auto', 'Original size'], ['scale', 'Custom scale']], (v) => { u(() => (l.size = v)); render(); })) : null,
+        l.kind === 'image' ? knobWith('Repeat', select(l.repeat, [['no-repeat', 'No repeat'], ['repeat', 'Tile'], ['repeat-x', 'Tile horizontally'], ['repeat-y', 'Tile vertically']], (v) => u(() => (l.repeat = v)))) : null,
+        l.kind === 'image' && l.size === 'scale' ? knob('Scale', l.scale, 25, 400, 5, (v) => u(() => (l.scale = v)), (v) => v + '%') : null,
+        l.kind === 'image' ? knob('Horizontal position', l.posX, 0, 100, 1, (v) => u(() => (l.posX = v)), (v) => v + '%') : null,
+        l.kind === 'image' ? knob('Vertical position', l.posY, 0, 100, 1, (v) => u(() => (l.posY = v)), (v) => v + '%') : null,
+        knob('Opacity', l.opacity, 0, 1, 0.01, (v) => u(() => (l.opacity = v)), pct),
+        knob('Brightness', l.brightness, 0, 2, 0.05, (v) => u(() => (l.brightness = v)), pct),
+        knob('Contrast', l.contrast, 0, 2, 0.05, (v) => u(() => (l.contrast = v)), pct),
+        knobWith('Darken with', colorInput(l.overlay, (v) => u(() => (l.overlay = v)), `${title} overlay color`)),
+        knob('Fade when switching', l.transitionMs, 0, 2000, 50, (v) => u(() => (l.transitionMs = v)), (v) => (v ? v + ' ms' : 'Instant')))));
 }
 
 // ---- Layout ----
@@ -515,18 +538,22 @@ sect('layout', 'Layout', 'Appearance', 'density compact comfortable width sideba
     state = await call('state:get'); render();
   };
   const del = async () => { if (await askConfirm('Delete layout profile', `“${l.name}” will be removed.`, 'Delete', true)) await call('layout:delete', l.id); };
-  return page('Layout', 'Profiles switch instantly. Changes are saved to the selected profile.',
-    h('div', { class: 'actions' },
-      seg(l.id, Object.values(cfg.layouts).map((p): [string, string] => [p.id, p.name]), (id) => void call('layout:select', id)),
-      btn('New profile', newProfile, 'sm'),
-      btn('Delete', del, 'ghost danger sm')),
+  return page('Layout', 'How much fits on screen and how chat looks.',
     rows(
       row('Message density', 'Compact fits more messages on screen.', seg(l.density, [['comfortable', 'Comfortable'], ['compact', 'Compact']], (v) => save({ density: v }))),
-      row('Server list width', 'Width of the server icon rail.', range(l.sidebarWidth, 0, 120, 4, (v) => save({ sidebarWidth: v }), (v) => (v ? v + 'px' : 'Default'))),
-      row('Channel list width', '', range(l.channelListWidth, 0, 420, 10, (v) => save({ channelListWidth: v }), (v) => (v ? v + 'px' : 'Default'))),
-      row('Chat max width', 'Shorter lines are easier to read.', range(l.chatMaxWidth, 0, 1400, 20, (v) => save({ chatMaxWidth: v }), (v) => (v ? v + 'px' : 'Full'))),
       row('Avatar shape', '', seg(l.avatarShape, [['circle', 'Circle'], ['rounded', 'Rounded'], ['square', 'Square']], (v) => save({ avatarShape: v }))),
-      row('Timestamps', 'Hide them for a cleaner chat.', toggle(l.timestampFormat !== 'hidden', (v) => save({ timestampFormat: v ? 'default' : 'hidden' }), 'Show timestamps'))));
+      row('Timestamps', 'Hide them for a cleaner chat.', toggle(l.timestampFormat !== 'hidden', (v) => save({ timestampFormat: v ? 'default' : 'hidden' }), 'Show timestamps'))),
+    more('Widths',
+      rows(
+        row('Server list width', 'Width of the server icon rail.', range(l.sidebarWidth, 0, 120, 4, (v) => save({ sidebarWidth: v }), (v) => (v ? v + 'px' : 'Default'))),
+        row('Channel list width', '', range(l.channelListWidth, 0, 420, 10, (v) => save({ channelListWidth: v }), (v) => (v ? v + 'px' : 'Default'))),
+        row('Chat max width', 'Shorter lines are easier to read.', range(l.chatMaxWidth, 0, 1400, 20, (v) => save({ chatMaxWidth: v }), (v) => (v ? v + 'px' : 'Full'))))),
+    more(`Layout profiles (${l.name})`,
+      h('p', { class: 'muted small', style: 'margin:0 0 10px' }, 'Keep several layouts and switch between them. Changes are saved to the selected profile.'),
+      h('div', { class: 'actions' },
+        seg(l.id, Object.values(cfg.layouts).map((p): [string, string] => [p.id, p.name]), (id) => void call('layout:select', id)),
+        btn('New profile', newProfile, 'sm'),
+        btn('Delete', del, 'ghost danger sm'))));
 });
 
 // ---- Performance ----
@@ -656,23 +683,34 @@ sect('general', 'General', 'Client', 'tray minimize startup hardware acceleratio
 
 // ---- Plugins ----
 let plugQuery = '';
-let plugCat = 'all';
+let plugCat = 'popular';
+const PICKS: Record<string, string[]> = { popular: POPULAR_PLUGINS, useful: USEFUL_PLUGINS };
 sect('plugins', 'Plugins', 'Client', 'extension addon permission enable disable builtin message logger platform call timer rpc game activity dnd crash', () => {
   const ps = state.plugins;
   const grid = h('div', { class: 'bp-grid' });
   const paintGrid = () => {
     const q = plugQuery.trim().toLowerCase();
-    const list = BUILTINS.filter((d) => (plugCat === 'all' || (plugCat === 'on' ? state.config.builtins[d.id]?.enabled === true : d.category === plugCat))
-      && (!q || `${d.name} ${d.description} ${d.note ?? ''} ${CATEGORIES[d.category]}`.toLowerCase().includes(q))).sort((a, b) => a.name.localeCompare(b.name));
+    const pick = PICKS[plugCat];
+    const list = BUILTINS.filter((d) => (plugCat === 'all' || (pick ? pick.includes(d.id) : plugCat === 'on' ? state.config.builtins[d.id]?.enabled === true : d.category === plugCat))
+      && (!q || `${d.name} ${d.description} ${d.note ?? ''} ${CATEGORIES[d.category]} ${tr(d.description)} ${tr(CATEGORIES[d.category])}`.toLowerCase().includes(q))).sort((a, b) => pick ? pick.indexOf(a.id) - pick.indexOf(b.id) : a.name.localeCompare(b.name));
     grid.replaceChildren(...(list.length ? list.map((d) => builtinCard(d)) : [h('div', { class: 'empty' }, 'No plugin matches.')]));
   };
+  const hint = h('p', { class: 'muted small bp-hint' });
+  const plugHint = () => hint;
+  const paintHint = () => { hint.textContent = plugCat === 'popular' ? 'The plugins most people turn on first.' : plugCat === 'useful' ? 'Handy tools you will be glad to have once you need them.' : ''; hint.hidden = !hint.textContent; };
+  const paint = paintGrid;
   paintGrid();
+  paintHint();
   const onCount = BUILTINS.filter((d) => state.config.builtins[d.id]?.enabled).length;
   const find = h('input', { class: 'text', type: 'search', placeholder: 'Search plugins', value: plugQuery, spellcheck: false, 'aria-label': 'Search plugins', oninput: () => { plugQuery = find.value; paintGrid(); } });
   return page('Plugins', 'Built-in plugins ship with ZERO and stay idle while off, so they cost nothing until you turn them on.',
+    h('h2', { class: 'bp-title' }, 'Modes'),
+    h('p', { class: 'muted small', style: 'margin:-4px 0 10px' }, 'Pick how you use Discord and ZERO turns on the plugins that fit. Your other plugins and every setting stay as they are.'),
+    modesRow(),
     h('h2', { class: 'bp-title' }, 'Plugins'),
     h('div', { class: 'bp-tools' }, find,
-      seg(plugCat, [['all', `All (${BUILTINS.length})`], ['on', `On (${onCount})`], ...(Object.entries(CATEGORIES) as [string, string][])], (v) => { plugCat = v; paintGrid(); })),
+      seg(plugCat, [['popular', '🔥 Popular'], ['useful', '⭐ Useful'], ['all', `All (${BUILTINS.length})`], ['on', `On (${onCount})`], ...(Object.entries(CATEGORIES) as [string, string][])], (v) => { plugCat = v; paint(); paintHint(); })),
+    plugHint(),
     grid,
     h('h2', { class: 'bp-title' }, 'Style add-ons'),
     h('p', { class: 'muted small', style: 'margin:-4px 0 10px' }, 'Add-ons from your plugins folder. They run no scripts and can never access your account.'),
@@ -693,6 +731,39 @@ sect('plugins', 'Plugins', 'Client', 'extension addon permission enable disable 
     })) : h('div', { class: 'empty' }, 'No add-ons. Put a folder with a plugin.json in the plugins folder, then press Reload add-ons.'));
 });
 
+// ---- Plugin modes: one click turns on a ready-made set of plugins (shared/modes.ts)
+/** Which plugins were on before the last mode was applied, for Undo (kept until the settings window closes). */
+let modeUndo: { name: string; ids: string[] } | null = null;
+const enabledIds = () => BUILTINS.filter((d) => state.config.builtins[d.id]?.enabled === true).map((d) => d.id);
+async function applyMode(m: PluginMode, how: 'add' | 'only') {
+  const ids = modePlugins(m, osOf());
+  if (how === 'only' && !(await askConfirm(`Only ${m.name}`, `Turns on the ${ids.length} plugins of ${m.name} and turns every other plugin off. Their settings are kept, and you can undo it.`, 'Apply', true))) return;
+  const before = enabledIds();
+  const n = await call('builtins:apply', ids, how) as number;
+  if (!n) { toast(`${m.name}: everything was already on`); return; }
+  modeUndo = { name: m.name, ids: before };
+  toast(`${m.name} mode applied (${n} plugin${n > 1 ? 's' : ''} changed)`);
+}
+function modesRow() {
+  const os = osOf();
+  const cards = PLUGIN_MODES.map((m) => {
+    const ids = modePlugins(m, os);
+    const on = ids.filter((id) => state.config.builtins[id]?.enabled === true).length;
+    const names = ids.map((id) => BUILTINS.find((d) => d.id === id)?.name ?? id).sort((a, b) => a.localeCompare(b));
+    return h('div', { class: 'mode-card' + (on === ids.length ? ' full' : '') },
+      h('div', { class: 'mode-head' }, h('span', { class: 'mode-icon', 'aria-hidden': 'true' }, m.icon), h('b', {}, m.name),
+        h('span', { class: 'pill' + (on === ids.length ? ' ok' : ''), title: `${on} of ${ids.length} plugins on` }, `${on}/${ids.length}`)),
+      h('p', { class: 'mode-desc' }, m.description),
+      h('details', { class: 'mode-list' }, h('summary', {}, 'What it turns on'), h('p', { class: 'muted small' }, names.join(' · '))),
+      h('div', { class: 'actions' },
+        btn(on === ids.length ? 'All on' : 'Turn on', () => applyMode(m, 'add'), 'primary sm', { disabled: on === ids.length }),
+        btn('Only these', () => applyMode(m, 'only'), 'ghost sm', { title: 'Also turns every other plugin off' })));
+  });
+  const undo = modeUndo && h('div', { class: 'mode-undo' }, h('span', { class: 'muted small' }, `${modeUndo.name} mode applied.`),
+    btn('Undo', async () => { const u = modeUndo; if (!u) return; modeUndo = null; await call('builtins:apply', u.ids, 'only'); toast('Plugins restored'); }, 'sm'));
+  return h('div', {}, h('div', { class: 'mode-grid' }, ...cards), undo || null);
+}
+
 const OS_NAME = { win32: 'Windows', linux: 'Linux' } as const;
 const SUPPORT_LABEL = { partial: 'Partial', unsupported: 'Unavailable', 'needs-deps': 'Needs packages' } as const;
 const osOf = () => state.platform ?? 'win32';
@@ -712,7 +783,7 @@ function builtinCard(d: BuiltinDef) {
   // Discord's web app sees no running games: these plugins only have something to work with once GameDetection is on.
   const needsGames = NEEDS_GAMES.has(d.id) && st.enabled && !state.config.builtins.gameDetection?.enabled;
   return h('div', { class: 'bp-card' + (st.enabled && !off ? ' on' : '') },
-    h('div', { class: 'bp-head' }, h('b', {}, d.name, badge), gear, sw),
+    h('div', { class: 'bp-head' }, h('b', {}, d.name, POPULAR_PLUGINS.includes(d.id) ? h('span', { class: 'bp-hot', title: 'Popular: one of the plugins people use most' }, '🔥') : null, badge), gear, sw),
     h('p', { class: 'bp-desc', title: d.description }, d.description),
     needsGames ? h('div', { class: 'bp-needs' }, h('span', {}, 'No game will show up: Discord’s web app cannot see your games. GameDetection finds them.'),
       h('button', { class: 'btn sm primary', onclick: () => call('builtins:set', 'gameDetection', { enabled: true }).then(() => toast('GameDetection enabled')) }, 'Turn on GameDetection')) : null);
@@ -866,7 +937,7 @@ function updateCard(u: UpdateState | null): HTMLElement {
 }
 
 // ---- shell ----
-const match = (s: Section, q: string) => !q || (s.title + ' ' + s.group + ' ' + s.terms).toLowerCase().includes(q);
+const match = (s: Section, q: string) => !q || (s.title + ' ' + s.group + ' ' + s.terms + ' ' + tr(s.title) + ' ' + tr(s.group)).toLowerCase().includes(q);
 
 function buildNav() {
   const nav = $('#nav'); nav.replaceChildren(h('span', { id: 'nav-ind', 'aria-hidden': 'true' }));
@@ -979,11 +1050,13 @@ function closeLayer() {
 
 async function boot() {
   state = (await call('state:get')) as AppState;
+  setLang(state.lang);
   draft = structuredClone(state.config.themes[state.config.activeThemeId]!);
   window.zero.onState((s) => {
     const before = signature(state);
     const busy = sendTimer !== undefined || sending > 0; // our own edit is on its way: the draft is newer than s
     state = s;
+    setLang(s.lang);
     let changed = signature(s) !== before;
     if (!busy) {
       const t = s.config.themes[s.config.activeThemeId];

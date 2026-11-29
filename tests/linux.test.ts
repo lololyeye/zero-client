@@ -91,7 +91,8 @@ describe('plugin compatibility', () => {
     expect(supportOn('streamPresets', 'linux').level).toBe('partial');
     expect(supportOn('voiceOverlay', 'linux').level).toBe('partial');
     expect(supportOn('callTimer', 'linux').level).toBe('supported');
-    for (const d of BUILTINS) expect(supportOn(d.id, 'win32').level).toBe('supported');
+    for (const d of BUILTINS) expect(supportOn(d.id, 'win32').level).toBe(d.id === 'noMiddleClickPaste' ? 'unsupported' : 'supported');
+    expect(supportOn('noMiddleClickPaste', 'linux').level).toBe('supported');
     const all = sanitizeBuiltins({ callTimer: { enabled: true }, streamPresets: { enabled: true } });
     expect(Object.keys(activeBuiltins(all, false, 'linux')).sort()).toEqual(['callTimer', 'streamPresets']);
   });

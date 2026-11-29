@@ -9,10 +9,10 @@
 import { sanitizeBuiltins, type BuiltinState } from './builtins';
 import { sanitizePerfOptions, toPerfProfile, type PerfOptions, type PerfProfile } from './config';
 
-export const DATA_PLUGINS = ['messageReminder', 'smartBookmarks', 'quickNotes', 'smartText', 'voiceAnalytics', 'micStudio', 'messageStats', 'streamPresets', 'downloadManager', 'workspaceProfiles'] as const;
+export const DATA_PLUGINS = ['messageReminder', 'smartBookmarks', 'quickNotes', 'smartText', 'voiceAnalytics', 'micStudio', 'messageStats', 'streamPresets', 'downloadManager', 'workspaceProfiles', 'pinDms'] as const;
 export type DataPlugin = (typeof DATA_PLUGINS)[number];
 /** What the Discord page may write. streamPresets, downloadManager and workspaceProfiles are written only by ZERO. */
-export const PAGE_DATA_PLUGINS = ['messageReminder', 'smartBookmarks', 'quickNotes', 'smartText', 'voiceAnalytics', 'micStudio', 'messageStats'] as const;
+export const PAGE_DATA_PLUGINS = ['messageReminder', 'smartBookmarks', 'quickNotes', 'smartText', 'voiceAnalytics', 'micStudio', 'messageStats', 'pinDms'] as const;
 export type PageDataPlugin = (typeof PAGE_DATA_PLUGINS)[number];
 export const isDataPlugin = (id: unknown): id is PageDataPlugin => typeof id === 'string' && (PAGE_DATA_PLUGINS as readonly string[]).includes(id);
 
@@ -69,6 +69,8 @@ export interface PluginData {
   messageReminder: { reminders: Reminder[] };
   smartBookmarks: { collections: string[]; items: Bookmark[] };
   quickNotes: { notes: Note[] };
+  /** PinDMs: pinned direct message channels, in order */
+  pinDms: { ids: string[] };
   smartText: { snippets: Snippet[] };
   voiceAnalytics: { calls: CallSummary[] };
   micStudio: { profiles: MicProfile[] };
@@ -238,6 +240,7 @@ export function emptyData<K extends DataPlugin>(k: K): PluginData[K] {
     messageStats: { since: 0, days: [], channels: [] },
     downloadManager: { items: [] },
     workspaceProfiles: { profiles: [] },
+    pinDms: { ids: [] },
   };
   return e[k];
 }
@@ -266,6 +269,7 @@ export function sanitizeData<K extends DataPlugin>(k: K, raw: unknown): PluginDa
     case 'messageStats': return messageStats(r) as PluginData[K];
     case 'downloadManager': return { items: list(r.items, 100, download) } as PluginData[K];
     case 'workspaceProfiles': return { profiles: list(r.profiles, 20, workspace) } as PluginData[K];
+    case 'pinDms': return { ids: [...new Set(Array.isArray(r.ids) ? r.ids.filter((x: unknown): x is string => typeof x === 'string' && /^\d{15,22}$/.test(x)) : [])].slice(0, 50) } as PluginData[K];
   }
   return emptyData(k);
 }

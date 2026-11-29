@@ -1,7 +1,8 @@
 import {
-  app, BrowserWindow, WebContentsView, ipcMain, shell, session, protocol, Tray, Menu, nativeImage, dialog, net,
+  app, BrowserWindow, WebContentsView, ipcMain, shell, session, protocol, Tray, Menu, nativeImage, dialog, net, clipboard,
   type WebContents,
 } from 'electron';
+import { appLink, emojiMarkdown, IMAGE_ENGINES, imageSearchUrl, isTracking, replaceSearch, TRACKING_URLS } from '../shared/links';
 import { chromeUserAgent, createPicker } from './capture';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,6 +31,7 @@ import { redact } from './logger';
 import { createOverlay } from './overlay';
 import { createGameDetector } from './games';
 import { activeBuiltins, BUILTINS, sanitizeBuiltin, supportOn } from '../shared/builtins';
+import { applyPluginSet } from '../shared/modes';
 import { PluginDataStore } from './pluginData';
 import { isDataPlugin, PAGE_DATA_PLUGINS, type PluginData, type Workspace } from '../shared/pluginData';
 import { createDownloads } from './downloads';
@@ -235,11 +237,13 @@ function saveSession(): Promise<void> {
   })().catch((err) => log.warn('session save failed', err)));
 }
 
+let discordLang: 'en' | 'fr' | null = null;
 function publicState() {
   const perf = resolvePerf(config);
   return {
     config, plugins: plugins.infos, notes, compat, startupMs, safeMode: config.recovery.safeMode,
     version: boot.running, electron: process.versions.electron, chrome: process.versions.chrome, platform: PLATFORM,
+    lang: discordLang ?? (app.getLocale().toLowerCase().startsWith('fr') ? 'fr' : 'en'),
     pluginsDir: path.join(userData(), 'plugins'), perf, missingImages: [...theme.missing], update: updater?.state ?? null,
     workspaces: pluginData && pluginOn('workspaceProfiles') ? pluginData.get('workspaceProfiles').profiles.map((p) => ({ id: p.id, name: p.name, themeId: p.themeId, layoutId: p.layoutId, profile: p.perf.profile, plugins: Object.values(p.builtins).filter((b) => b.enabled).length })) : [],
   };
@@ -369,6 +373,8 @@ function isDiscordUrl(url: string): boolean {
 }
 
 function hardenSession(ses: Electron.Session) {
+  // NoTrack: Discord's analytics, metrics and Sentry crash reports are cancelled before they leave the PC.
+  ses.webRequest.onBeforeRequest({ urls: TRACKING_URLS }, (req, cb) => cb({ cancel: pluginOn('noTrack') && isTracking(req.url) }));
   ses.setPermissionRequestHandler((wc, permission, cb) => cb(ALLOWED_PERMS.has(permission) && isDiscordUrl(wc.getURL())));
   ses.setPermissionCheckHandler((wc, permission) => ALLOWED_PERMS.has(permission) && (!wc || isDiscordUrl(wc.getURL())));
   // Screen share (Go Live): the user picks a screen or window in ZERO's picker. "Share sound" captures system audio
@@ -392,18 +398,47 @@ function hardenSession(ses: Electron.Session) {
   });
 }
 
+/**
+ * An outside link the user clicked, on its way to the system: ReplaceGoogleSearch sends Discord's "Search with
+ * Google" to another engine, OpenInApp opens Spotify / Steam / ... links in their app. Only https links get here.
+ */
+function openOutside(url: string): void {
+  let target = url;
+  if (pluginOn('replaceGoogleSearch')) target = replaceSearch(target, String(config.builtins.replaceGoogleSearch!.settings.engine)) ?? target;
+  const app = pluginOn('openInApp') ? appLink(target, config.builtins.openInApp!.settings as Record<string, boolean>) : null;
+  if (app) { shell.openExternal(app).catch(() => void shell.openExternal(target)); return; }
+  void shell.openExternal(target);
+}
+
+/** Image right-click entries of ReverseImageSearch and CopyEmojiMarkdown. */
+function imageMenuExtras({ src, alt }: { src: string; alt: string }): Electron.MenuItemConstructorOptions[] {
+  const items: Electron.MenuItemConstructorOptions[] = [];
+  if (pluginOn('copyEmojiMarkdown')) {
+    const md = emojiMarkdown(src, alt);
+    if (md) items.push({ label: 'Copy emoji markdown', click: () => clipboard.writeText(md) });
+  }
+  if (pluginOn('reverseImageSearch') && !/\/emojis\//.test(src)) {
+    const pick = String(config.builtins.reverseImageSearch!.settings.engine);
+    const engines = pick === 'all' ? Object.keys(IMAGE_ENGINES) : [pick];
+    const entries = engines.flatMap((id) => { const u = imageSearchUrl(src, id); return u ? [{ label: IMAGE_ENGINES[id]!.label, click: () => void shell.openExternal(u) }] : []; });
+    if (entries.length === 1) items.push({ label: `Search image with ${entries[0]!.label}`, click: entries[0]!.click });
+    else if (entries.length) items.push({ label: 'Search image with', submenu: entries });
+  }
+  return items;
+}
+
 function guardNavigation(wc: WebContents) {
   wc.setWindowOpenHandler(({ url }) => {
     // Files people send (CDN, media proxy) open a new tab in a browser: here they are downloaded (main/media.ts).
     if (downloadMedia(wc, url)) return { action: 'deny' };
-    if (/^https:/i.test(url) && !isDiscordUrl(url)) void shell.openExternal(url);
+    if (/^https:/i.test(url) && !isDiscordUrl(url)) openOutside(url);
     return { action: 'deny' };
   });
   wc.on('will-navigate', (e, url) => {
     if (downloadMedia(wc, url)) { e.preventDefault(); return; } // never leave Discord for a bare file
-    if (!isDiscordUrl(url)) { e.preventDefault(); if (/^https:/i.test(url)) void shell.openExternal(url); }
+    if (!isDiscordUrl(url)) { e.preventDefault(); if (/^https:/i.test(url)) openOutside(url); }
   });
-  attachContextMenu(wc, isDiscordUrl);
+  attachContextMenu(wc, isDiscordUrl, imageMenuExtras);
 }
 
 function updateRoute(url: string) {
@@ -679,6 +714,11 @@ function registerIpc() {
     if (p === '') sidePanel.close();
     else if (pluginOn('multiPanel') && SIDE_PATH.test(p)) sidePanel.open(p);
   });
+  ipcMain.on('zero:locale', (e, l: unknown) => {
+    if (!fromDiscord(e) || typeof l !== 'string' || l.length > 20) return;
+    const v = /^fr/i.test(l) ? 'fr' : 'en';
+    if (v !== discordLang) { discordLang = v; broadcast(); }
+  });
   ipcMain.on('zero:hintDone', (e) => { if (fromDiscord(e) && !config.general.introSeen) commit({ ...config, general: { ...config.general, introSeen: true } }, { broadcast: false }); });
 
   const guard = (e: Electron.IpcMainInvokeEvent) => {
@@ -810,6 +850,15 @@ function registerIpc() {
     const next = sanitizeBuiltin(def, { enabled: patch.enabled ?? cur.enabled, settings: { ...cur.settings, ...patch.settings } });
     commit({ ...config, builtins: { ...config.builtins, [id]: next } });
     if (patch.enabled !== undefined) log.info(`built-in plugin ${id} ${next.enabled ? 'on' : 'off'}`);
+  });
+  // Plugin modes (and their undo): turns a set of built-in plugins on, optionally every other one off. Settings stay.
+  handle('builtins:apply', (ids: unknown, how: unknown) => {
+    const next = applyPluginSet(config.builtins, ids, how === 'only' ? 'only' : 'add', PLATFORM);
+    const changed = Object.keys(next).filter((id) => next[id]!.enabled !== config.builtins[id]!.enabled);
+    if (!changed.length) return 0;
+    commit({ ...config, builtins: next });
+    log.info(`built-in plugins applied (${how === 'only' ? 'only' : 'add'}): ${changed.length} changed`);
+    return changed.length;
   });
   handle('plugins:setEnabled', async (id: string, on: boolean) => { config = { ...config, plugins: { ...config.plugins, enabled: { ...config.plugins.enabled, [id]: on } } }; await reloadPlugins(); commit(config); });
   handle('plugins:grant', async (id: string, perms: string[]) => { config = { ...config, plugins: { ...config.plugins, granted: { ...config.plugins.granted, [id]: perms } } }; await reloadPlugins(); commit(config); });

@@ -110,3 +110,17 @@ describe('theme operations (import/export/duplicate/rename/delete)', () => {
     expect(T.restorePreset(c, 'graphite').themes['graphite']!.name).toBe('Graphite');
   });
 });
+
+describe('calls with a background', () => {
+  it('the call area takes the theme color, and shows the background in an area that has one', () => {
+    const plain = compileThemeCss(DEFAULT_THEME);
+    expect(plain).toContain('[class*=" callContainer_"]),:is([class^="wrapper_"],[class*=" wrapper_"]):has(> :is([class^="callContainer_"],[class*=" callContainer_"]))){background:var(--zero-bg)!important;}');
+    const t = validateTheme({ ...DEFAULT_THEME, id: 'bgt', backgrounds: [{ area: 'dm', kind: 'gradient', gradient: { from: '#112233', to: '#445566', angle: 90 }, enabled: true }] });
+    const css = compileThemeCss(t);
+    const line = css.split('\n').find((l) => l.startsWith('html html[data-zero-route="dm"]') || (l.includes('data-zero-route="dm"') && l.includes('{background:transparent!important;}')));
+    expect(line).toBeDefined();
+    expect(line).toContain('callContainer_');
+    expect(line).toContain('members_');
+    expect(line).toContain('channelChatWrapper_');
+  });
+});

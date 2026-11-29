@@ -43,6 +43,9 @@ const SUPPORT: Partial<Record<Os, Record<string, Support>>> = {
     voiceOverlay: { level: 'partial', reason: 'Needs a desktop with compositing for transparency (Cinnamon, GNOME, KDE have it). On Wayland the overlay cannot be placed in a corner or kept above full-screen games.' },
     gameDetection: { level: 'supported', reason: 'Detects native Linux games and Windows games running through Steam Proton or Wine.' },
   },
+  win32: {
+    noMiddleClickPaste: { level: 'unsupported', reason: 'Middle-click paste only exists on Linux.' },
+  },
 };
 export function supportOn(id: string, os: Os): Support {
   return SUPPORT[os]?.[id] ?? { level: 'supported' };
@@ -298,6 +301,603 @@ export const BUILTINS: BuiltinDef[] = [
     description: 'A home tab in the ZERO panel: next reminders, saved messages, pinned notes, your last call and today\'s stats.',
     note: 'It shows what the other plugins keep, only for the ones that are on.',
     settings: [],
+  },
+
+  // ---- from Vencord's catalog, rebuilt for ZERO (ideas only, no Vencord code)
+  // Chat: what you send
+  {
+    id: 'clearUrls', name: 'ClearURLs', category: 'chat',
+    description: 'Automatically removes tracking elements from URLs you send',
+    note: 'utm_*, fbclid, gclid, YouTube and Spotify "si", X "s/t", Amazon "ref"… Links in code blocks are left alone. Also applies when you edit a message.',
+    settings: [],
+  },
+  {
+    id: 'textReplace', name: 'TextReplace', category: 'chat',
+    description: 'Replace text in your messages as you send them',
+    note: 'One rule per line: "brb => be right back". A rule written "/pattern/ => text" is a regular expression ($1 for groups). Code blocks are left alone.',
+    settings: [{ key: 'rules', label: 'Rules', type: 'list', default: [], placeholder: 'brb => be right back\n/(\\d+)e/ => $1€' }],
+  },
+  {
+    id: 'sendTimestamps', name: 'SendTimestamps', category: 'chat',
+    description: 'Send timestamps easily: write <t:15:30> and everyone sees that time in their own time zone',
+    note: 'Works with <t:15:30>, <t:3pm>, <t:18h>, <t:tomorrow 9:00>, <t:2026-12-24 18:00>, <t:+2h>, <t:+45m>. Add a style after a bar: <t:15:30|R> ("in 3 hours").',
+    settings: [],
+  },
+  {
+    id: 'unindent', name: 'Unindent', category: 'chat',
+    description: 'Trims leading indentation from codeblocks you send',
+    settings: [],
+  },
+  {
+    id: 'silentMessageToggle', name: 'SilentMessageToggle', category: 'chat',
+    description: 'Adds a button to the chat bar to send silent messages (no push or desktop notification for others)',
+    settings: [{ key: 'persist', label: 'Stay on after sending', type: 'bool', default: false }],
+  },
+  {
+    id: 'characterCounter', name: 'CharacterCounter', category: 'chat',
+    description: 'Adds a character counter to the chat input, red when the message is too long to send',
+    settings: [{ key: 'always', label: 'Show it always (otherwise only past 75 % of the limit)', type: 'bool', default: true }],
+  },
+  {
+    id: 'noReplyMention', name: 'NoReplyMention', category: 'chat',
+    description: 'Disables reply pings by default',
+    note: 'You can still turn the ping back on for one reply with Discord\'s @ button.',
+    settings: [
+      { key: 'except', label: 'Always ping these people (names or IDs, one per line)', type: 'list', default: [] },
+      { key: 'invert', label: 'Invert: ping by default, never ping the people listed', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'quickReply', name: 'QuickReply', category: 'chat',
+    description: 'Reply to (Ctrl + ↑/↓) and edit (Ctrl + Shift + ↑/↓) messages via keybinds',
+    note: 'In the message box. Going past the newest message cancels the reply. Respects NoReplyMention.',
+    settings: [{ key: 'ping', label: 'Ping when replying this way', type: 'select', default: 'discord', options: [{ value: 'discord', label: 'Like Discord (or NoReplyMention)' }, { value: 'no', label: 'Never' }] }],
+  },
+  {
+    id: 'messageClickActions', name: 'MessageClickActions', category: 'chat',
+    description: 'Double click a message to reply (or edit your own), hold Backspace and click your own message to delete it',
+    settings: [
+      { key: 'reply', label: 'Double click: reply to others, edit mine', type: 'bool', default: true },
+      { key: 'delete', label: 'Backspace + click deletes my own message (no confirmation)', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'viewRaw', name: 'ViewRaw', category: 'chat',
+    description: 'Copy and view the raw content and data of any message',
+    note: 'Right click a message › View raw. Shows the text exactly as typed (markdown, mentions, emoji codes) and its data, without addresses or tokens.',
+    settings: [],
+  },
+  {
+    id: 'quickMention', name: 'QuickMention', category: 'chat',
+    description: 'Right click a message › Mention: puts the author\'s mention in your message box',
+    settings: [],
+  },
+  {
+    id: 'hideMedia', name: 'HideMedia', category: 'chat',
+    description: 'Hide the attachments and embeds of single messages (right click › Hide media)',
+    note: 'Only on your screen, until Discord reloads.',
+    settings: [],
+  },
+  {
+    id: 'revealAllSpoilers', name: 'RevealAllSpoilers', category: 'chat',
+    description: 'Reveal all spoilers in a message by Ctrl-clicking one, or in the whole chat with Ctrl+Shift-click',
+    settings: [],
+  },
+  {
+    id: 'replyTimestamp', name: 'ReplyTimestamp', category: 'chat',
+    description: 'Shows when the message being replied to was sent, on reply previews',
+    settings: [],
+  },
+  {
+    id: 'noBlockedMessages', name: 'NoBlockedMessages', category: 'chat',
+    description: 'Hides all blocked messages from chat completely (no "1 blocked message" bar)',
+    note: 'Only on your screen: the messages stay in Discord. Turn it off to see them again (after reopening the channel).',
+    settings: [{ key: 'ignored', label: 'Also hide messages of people you ignore', type: 'bool', default: true }],
+  },
+  {
+    id: 'noMaskedUrlPaste', name: 'NoMaskedUrlPaste', category: 'chat',
+    description: 'Pasting a link while text is selected replaces the text, instead of making a masked link',
+    settings: [],
+  },
+  {
+    id: 'copyFileContents', name: 'CopyFileContents', category: 'chat',
+    description: 'Adds a Copy button to text file attachments (.txt, .json, .js, .py, .log…)',
+    note: 'Files up to 1 MB. The file comes from Discord\'s own servers, like its preview.',
+    settings: [],
+  },
+  {
+    id: 'silentTyping', name: 'SilentTyping', category: 'chat',
+    description: 'Hide that you are typing',
+    note: 'Others no longer see "… is typing" for you. Your messages are sent normally.',
+    settings: [],
+  },
+  {
+    id: 'jumpToTop', name: 'JumpToTop', category: 'chat',
+    description: 'Adds a button to the channel header to jump to the first message',
+    settings: [],
+  },
+  {
+    id: 'typingIndicator', name: 'TypingIndicator', category: 'chat',
+    description: 'Shows a typing indicator next to channels and DMs where someone is typing',
+    settings: [
+      { key: 'dms', label: 'Direct messages', type: 'bool', default: true },
+      { key: 'muted', label: 'Also in muted channels', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'showMeYourName', name: 'ShowMeYourName', category: 'chat',
+    description: 'Display usernames next to nicknames in chat',
+    settings: [{ key: 'mode', label: 'Show', type: 'select', default: 'nick-user', options: [
+      { value: 'nick-user', label: 'Nickname (username)' }, { value: 'user-nick', label: 'Username (nickname)' }, { value: 'user', label: 'Username only' }] }],
+  },
+  {
+    id: 'ircColors', name: 'IrcColors', category: 'appearance',
+    description: 'Makes username colors in chat unique, like in IRC clients',
+    settings: [{ key: 'all', label: 'Also for people with a role color', type: 'bool', default: false }],
+  },
+  {
+    id: 'fixCodeblockGap', name: 'FixCodeblockGap', category: 'appearance',
+    description: 'Removes the gap between codeblocks and text below it',
+    settings: [],
+  },
+  {
+    id: 'noTypingAnimation', name: 'NoTypingAnimation', category: 'appearance',
+    description: 'Disables the CPU-intensive typing dots animation',
+    settings: [],
+  },
+
+  // Voice
+  {
+    id: 'vcNarrator', name: 'VcNarrator', category: 'voice',
+    description: 'Announces when users join, leave, or move voice channels via narrator',
+    note: 'Uses your system\'s speech voices, offline.',
+    settings: [
+      { key: 'joins', label: 'Joins and leaves', type: 'bool', default: true },
+      { key: 'moves', label: 'Moves to another channel', type: 'bool', default: true },
+      { key: 'self', label: 'My own mute and deafen', type: 'bool', default: false },
+      { key: 'names', label: 'Say', type: 'select', default: 'display', options: [{ value: 'display', label: 'Display names' }, { value: 'user', label: 'Usernames' }] },
+      { key: 'rate', label: 'Speed', type: 'select', default: '1.1', options: [{ value: '0.8', label: 'Slow' }, { value: '1.1', label: 'Normal' }, { value: '1.5', label: 'Fast' }] },
+    ],
+  },
+  {
+    id: 'voiceChatDoubleClick', name: 'VoiceChatDoubleClick', category: 'voice',
+    description: 'Join voice chats via double click instead of single click',
+    settings: [],
+  },
+  {
+    id: 'userVoiceShow', name: 'UserVoiceShow', category: 'voice',
+    description: 'Shows an indicator when a user is in a Voice Channel (member list, DMs, messages)',
+    note: 'Hover it to see the channel; click to open it (without joining).',
+    settings: [
+      { key: 'memberList', label: 'Member list', type: 'bool', default: true },
+      { key: 'dms', label: 'Direct messages list', type: 'bool', default: true },
+      { key: 'messages', label: 'Next to names in chat', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'streamerModeOnStream', name: 'StreamerModeOnStream', category: 'privacy',
+    description: 'Automatically enables streamer mode when you start streaming in Discord, and turns it off after',
+    settings: [],
+  },
+  {
+    id: 'notificationVolume', name: 'NotificationVolume', category: 'voice',
+    description: 'Save your ears and set a separate volume for notifications and in-app sounds',
+    note: 'Never changes voices or streams. Works together with SmartAudioFocus.',
+    settings: [{ key: 'volume', label: 'Sound volume', type: 'select', default: '50', options: [
+      { value: '100', label: '100 %' }, { value: '75', label: '75 %' }, { value: '50', label: '50 %' }, { value: '35', label: '35 %' }, { value: '20', label: '20 %' }, { value: '10', label: '10 %' }, { value: '5', label: '5 %' }] }],
+  },
+  {
+    id: 'onePingPerDm', name: 'OnePingPerDM', category: 'privacy',
+    description: 'If someone sends you several DMs in a row, you only hear one ping until you read them',
+    settings: [{ key: 'groups', label: 'Also in group DMs', type: 'bool', default: true }],
+  },
+
+  // Status
+  {
+    id: 'customIdle', name: 'CustomIdle', category: 'presence',
+    description: 'Allows you to set the time before Discord goes idle (or disable auto-idle)',
+    settings: [{ key: 'minutes', label: 'Go idle after', type: 'select', default: '30', options: [
+      { value: '10', label: '10 minutes (Discord)' }, { value: '20', label: '20 minutes' }, { value: '30', label: '30 minutes' }, { value: '60', label: '1 hour' }, { value: '120', label: '2 hours' }, { value: 'never', label: 'Never' }] }],
+  },
+
+  // Appearance
+  {
+    id: 'colorSighted', name: 'ColorSighted', category: 'appearance',
+    description: 'Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord',
+    settings: [],
+  },
+  {
+    id: 'blurNsfw', name: 'BlurNSFW', category: 'appearance',
+    description: 'Blur attachments in NSFW channels until hovered',
+    settings: [{ key: 'amount', label: 'Blur', type: 'select', default: '24', options: [{ value: '10', label: 'Light' }, { value: '24', label: 'Strong' }, { value: '48', label: 'Opaque' }] }],
+  },
+  {
+    id: 'imageFilename', name: 'ImageFilename', category: 'appearance',
+    description: 'Display the file name of images & GIFs as a tooltip when hovering over them',
+    settings: [],
+  },
+  {
+    id: 'alwaysAnimate', name: 'AlwaysAnimate', category: 'appearance',
+    description: 'Animates animated avatars, server icons and banners all the time, not only on hover',
+    note: 'Uses a little more CPU and data. The "Pause when unfocused" performance option still pauses them in the background.',
+    settings: [],
+  },
+  {
+    id: 'themeAttributes', name: 'ThemeAttributes', category: 'appearance',
+    description: 'Adds data attributes to messages and members for theming (data-author-id, data-is-self, data-user-id…)',
+    note: 'For theme authors: e.g. li[data-author-id="…"] in your CSS.',
+    settings: [],
+  },
+  {
+    id: 'memberCount', name: 'MemberCount', category: 'appearance',
+    description: 'Shows the number of online members, total members, and users in voice channels on top of the member list',
+    settings: [{ key: 'voice', label: 'Also show people in voice', type: 'bool', default: true }],
+  },
+  {
+    id: 'serverListIndicators', name: 'ServerListIndicators', category: 'appearance',
+    description: 'Add online friend count or server count in the server list',
+    settings: [{ key: 'show', label: 'Show', type: 'select', default: 'both', options: [{ value: 'friends', label: 'Online friends' }, { value: 'servers', label: 'Servers' }, { value: 'both', label: 'Both' }] }],
+  },
+  {
+    id: 'imageZoom', name: 'ImageZoom', category: 'appearance',
+    description: 'Lets you zoom in to images and gifs in the viewer. Scroll to zoom, Shift + scroll to change the lens size',
+    settings: [
+      { key: 'zoom', label: 'Starting zoom', type: 'select', default: '2', options: [{ value: '1.5', label: '1.5×' }, { value: '2', label: '2×' }, { value: '3', label: '3×' }, { value: '5', label: '5×' }] },
+      { key: 'square', label: 'Square lens', type: 'bool', default: false },
+      { key: 'hold', label: 'Only while the mouse button is held', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'pictureInPicture', name: 'PictureInPicture', category: 'appearance',
+    description: 'Adds a picture in picture button to videos in chat',
+    settings: [],
+  },
+
+  // Privacy
+  {
+    id: 'noTrack', name: 'NoTrack', category: 'privacy',
+    description: 'Disable Discord\'s tracking (analytics/\'science\'), metrics and Sentry crash reporting',
+    note: 'ZERO blocks those requests before they leave your PC. Nothing else is changed.',
+    settings: [],
+  },
+
+  // Tools
+  {
+    id: 'openInApp', name: 'OpenInApp', category: 'tools',
+    description: 'Open links in their respective apps instead of your browser',
+    settings: [
+      { key: 'spotify', label: 'Spotify', type: 'bool', default: true },
+      { key: 'steam', label: 'Steam', type: 'bool', default: true },
+      { key: 'epic', label: 'Epic Games', type: 'bool', default: false },
+      { key: 'tidal', label: 'Tidal', type: 'bool', default: false },
+      { key: 'apple', label: 'Apple Music (iTunes)', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'replaceGoogleSearch', name: 'ReplaceGoogleSearch', category: 'tools',
+    description: 'Replaces the Google search (right click selected text › Search with Google) with another engine',
+    settings: [{ key: 'engine', label: 'Search with', type: 'select', default: 'duckduckgo', options: [
+      { value: 'duckduckgo', label: 'DuckDuckGo' }, { value: 'brave', label: 'Brave Search' }, { value: 'startpage', label: 'Startpage' }, { value: 'ecosia', label: 'Ecosia' },
+      { value: 'qwant', label: 'Qwant' }, { value: 'bing', label: 'Bing' }, { value: 'kagi', label: 'Kagi' }, { value: 'yandex', label: 'Yandex' }] }],
+  },
+  {
+    id: 'reverseImageSearch', name: 'ReverseImageSearch', category: 'tools',
+    description: 'Adds image search to the right click menu of images',
+    note: 'The image link (not the file) opens in your browser on the search site you pick.',
+    settings: [{ key: 'engine', label: 'Engines in the menu', type: 'select', default: 'all', options: [
+      { value: 'all', label: 'All' }, { value: 'google', label: 'Google Lens' }, { value: 'bing', label: 'Bing' }, { value: 'yandex', label: 'Yandex' }, { value: 'tineye', label: 'TinEye' }, { value: 'saucenao', label: 'SauceNAO' }, { value: 'iqdb', label: 'IQDB' }] }],
+  },
+  {
+    id: 'copyEmojiMarkdown', name: 'CopyEmojiMarkdown', category: 'tools',
+    description: 'Right click a custom emoji › Copy emoji markdown (<:name:id>)',
+    settings: [],
+  },
+  {
+    id: 'serverInfo', name: 'ServerInfo', category: 'tools',
+    description: 'View info about the server you are in: owner, creation date, members, channels, roles, emojis, boosts',
+    note: 'In the ZERO panel (Ctrl+Shift+L) › Server.',
+    settings: [],
+  },
+  {
+    id: 'noF1', name: 'NoF1', category: 'tools',
+    description: 'Disables the F1 help bind',
+    settings: [],
+  },
+  {
+    id: 'noMiddleClickPaste', name: 'NoMiddleClickPaste', category: 'tools',
+    description: 'Disable Linux middle-click paste in message boxes',
+    settings: [],
+  },
+
+  // ---- second batch
+  // People (right click a user: name, avatar, member list, DMs)
+  {
+    id: 'viewIcons', name: 'ViewIcons', category: 'appearance',
+    description: 'Right click a user › View avatar, server avatar or banner, full size',
+    note: 'Opens in a viewer inside Discord, with Save (downloads the file) and Copy link.',
+    settings: [],
+  },
+  {
+    id: 'copyUserUrls', name: 'CopyUserURLs', category: 'tools',
+    description: 'Adds a "Copy user URL" option to the user context menu',
+    settings: [],
+  },
+  {
+    id: 'mutualGroupDms', name: 'MutualGroupDMs', category: 'chat',
+    description: 'Right click a user › Mutual group DMs: the group chats you share with them',
+    settings: [],
+  },
+  {
+    id: 'showConnections', name: 'ShowConnections', category: 'appearance',
+    description: 'Right click a user › Connections: their connected accounts (Steam, GitHub, Twitch…) with links',
+    note: 'Discord loads someone\'s connections when their profile is opened: if the list is empty, click their name once.',
+    settings: [],
+  },
+  {
+    id: 'permissionsViewer', name: 'PermissionsViewer', category: 'tools',
+    description: 'Right click a server member › Permissions: their roles and everything those roles allow',
+    note: 'Server-wide permissions from roles. Channel overrides are not included.',
+    settings: [],
+  },
+  {
+    id: 'userMessagesPronouns', name: 'UserMessagesPronouns', category: 'chat',
+    description: 'Adds pronouns next to names in chat',
+    note: 'Shown for people whose profile Discord has already loaded (opened once).',
+    settings: [],
+  },
+  // Chat
+  {
+    id: 'showTimeoutDuration', name: 'ShowTimeoutDuration', category: 'chat',
+    description: 'Shows how much longer a user\'s timeout will last, next to their name in chat',
+    settings: [],
+  },
+  {
+    id: 'forceOwnerCrown', name: 'ForceOwnerCrown', category: 'appearance',
+    description: 'Force the owner crown next to usernames even if the server is large',
+    settings: [],
+  },
+  {
+    id: 'roleColorEverywhere', name: 'RoleColorEverywhere', category: 'appearance',
+    description: 'Adds the top role color to user mentions and to the people in voice channels',
+    settings: [
+      { key: 'mentions', label: 'Mentions', type: 'bool', default: true },
+      { key: 'voice', label: 'Voice channel members', type: 'bool', default: true },
+    ],
+  },
+  {
+    id: 'mentionAvatars', name: 'MentionAvatars', category: 'appearance',
+    description: 'Shows user avatars inside mentions',
+    settings: [],
+  },
+  {
+    id: 'messageLatency', name: 'MessageLatency', category: 'chat',
+    description: 'Displays an indicator for messages that took a while to send',
+    note: 'Compares when the sender\'s app made the message with when Discord received it.',
+    settings: [{ key: 'seconds', label: 'Show from', type: 'select', default: '2', options: [{ value: '1', label: '1 second' }, { value: '2', label: '2 seconds' }, { value: '5', label: '5 seconds' }, { value: '10', label: '10 seconds' }] }],
+  },
+  {
+    id: 'messageLinkEmbeds', name: 'MessageLinkEmbeds', category: 'chat',
+    description: 'Adds a preview to messages that link another message',
+    note: 'For messages Discord already has loaded; others show a button that opens them.',
+    settings: [],
+  },
+  {
+    id: 'iLoveSpam', name: 'iLoveSpam', category: 'chat',
+    description: 'Do not hide messages from "likely spammers"',
+    settings: [],
+  },
+  {
+    id: 'pinDms', name: 'PinDMs', category: 'chat',
+    description: 'Pin direct messages to the top of your DM list (right click a user › Pin DM)',
+    note: 'Pinned DMs show in their own section above your DM list. Saved on this PC only.',
+    settings: [],
+  },
+  {
+    id: 'spotifyShareCommands', name: 'SpotifyShareCommands', category: 'chat',
+    description: 'Share your current Spotify track, album or artist: send "/track", "/album" or "/artist" alone',
+    note: 'The message is replaced by the link before it is sent. Needs Spotify linked to Discord and something playing.',
+    settings: [],
+  },
+  // Notifications
+  {
+    id: 'relationshipNotifier', name: 'RelationshipNotifier', category: 'privacy',
+    description: 'Notifies you when a friend, group chat, or server removes you',
+    note: 'Only while ZERO is running. Removals you do yourself are not reported.',
+    settings: [
+      { key: 'friends', label: 'Friends', type: 'bool', default: true },
+      { key: 'groups', label: 'Group chats', type: 'bool', default: true },
+      { key: 'servers', label: 'Servers', type: 'bool', default: true },
+      { key: 'desktop', label: 'Also as a desktop notification', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'readAllNotificationsButton', name: 'ReadAllNotificationsButton', category: 'privacy',
+    description: 'Read all server notifications with a single button click',
+    note: 'A button at the top of the server list. Uses Discord\'s own "mark as read".',
+    settings: [{ key: 'dms', label: 'Also mark direct messages as read', type: 'bool', default: false }],
+  },
+  {
+    id: 'secretRingToneEnabler', name: 'SecretRingToneEnabler', category: 'voice',
+    description: 'Always play the secret version of the Discord ringtone',
+    settings: [],
+  },
+  // Files and pictures
+  {
+    id: 'betterUploadButton', name: 'BetterUploadButton', category: 'tools',
+    description: 'Upload with a single click, open the menu with right click',
+    settings: [],
+  },
+  {
+    id: 'anonymiseFileNames', name: 'AnonymiseFileNames', category: 'privacy',
+    description: 'Anonymise the names of files you upload',
+    note: 'For files picked with the upload button. Files dragged in or pasted keep their name.',
+    settings: [{ key: 'style', label: 'New name', type: 'select', default: 'random', options: [{ value: 'random', label: 'Random letters (k3j9x2ab.png)' }, { value: 'timestamp', label: 'Date and time (2026-11-29_14-03-22.png)' }, { value: 'image', label: '"image" / "file"' }] }],
+  },
+  {
+    id: 'fixImagesQuality', name: 'FixImagesQuality', category: 'appearance',
+    description: 'Improves quality of images by loading them at their original resolution',
+    note: 'Uses more data and memory in channels with many pictures.',
+    settings: [],
+  },
+  {
+    id: 'oneko', name: 'oneko', category: 'appearance',
+    description: 'cat follow mouse (real)',
+    note: 'A small cat runs after your pointer and naps when it stops.',
+    settings: [{ key: 'speed', label: 'Speed', type: 'select', default: '10', options: [{ value: '6', label: 'Lazy' }, { value: '10', label: 'Normal' }, { value: '16', label: 'Zoomies' }] }],
+  },
+  // ---- third batch: ideas from Equicord and BetterDiscord
+  {
+    id: 'writeUpperCase', name: 'WriteUpperCase', category: 'chat',
+    description: 'Changes the first letter of each sentence in your messages to uppercase',
+    note: 'Links, mentions, emojis, commands and code are left alone, and so are words like iPhone.',
+    settings: [],
+  },
+  {
+    id: 'normalizeMessageLinks', name: 'NormalizeMessageLinks', category: 'chat',
+    description: 'Removes canary. and ptb. from the message links you send, so they open in everyone\'s normal Discord',
+    settings: [],
+  },
+  {
+    id: 'messageColors', name: 'MessageColors', category: 'chat',
+    description: 'Shows a swatch for color codes like #FF0042 written in messages',
+    note: 'Click a swatch to copy the code.',
+    settings: [],
+  },
+  {
+    id: 'toneIndicators', name: 'ToneIndicators', category: 'chat',
+    description: 'Explains tone indicators like /j, /srs or /gen under the messages that use them',
+    settings: [],
+  },
+  {
+    id: 'unitConverter', name: 'UnitConverter', category: 'chat',
+    description: 'Converts metric units to imperial and back (km, °C, kg, liters, km/h…)',
+    note: 'Under the message, or from its right-click menu with "Convert units".',
+    settings: [{ key: 'inline', label: 'Show conversions under messages', type: 'bool', default: true }],
+  },
+  {
+    id: 'decodeBase64', name: 'DecodeBase64', category: 'tools',
+    description: 'Decodes base64 text in a message from its right-click menu, and copies it',
+    settings: [],
+  },
+  {
+    id: 'pinIcon', name: 'PinIcon', category: 'chat',
+    description: 'Adds a pin icon and a colored edge to pinned messages',
+    settings: [],
+  },
+  {
+    id: 'copyUserMention', name: 'CopyUserMention', category: 'tools',
+    description: 'Adds "Copy mention" to the user right-click menu',
+    settings: [],
+  },
+  {
+    id: 'hideMessages', name: 'HideMessages', category: 'chat',
+    description: 'Hide a message on your screen until ZERO restarts, from its right-click menu',
+    note: 'Nothing is deleted and nobody else sees a difference.',
+    settings: [],
+  },
+  {
+    id: 'completeTimestamps', name: 'CompleteTimestamps', category: 'chat',
+    description: 'Replaces the times in chat with your own format, with seconds or the full date',
+    settings: [{ key: 'format', label: 'Format', type: 'select', default: 'seconds', options: [{ value: 'hm', label: '24-hour (14:03)' }, { value: 'seconds', label: 'With seconds (14:03:22)' }, { value: 'iso', label: 'Date and time (2026-11-29 14:03)' }, { value: 'full', label: 'Full date with seconds' }] }],
+  },
+  {
+    id: 'fullVcPfp', name: 'FullVCPFP', category: 'voice',
+    description: 'Makes avatars fill the whole tile in voice and video calls',
+    settings: [],
+  },
+  {
+    id: 'noRoleHeaders', name: 'NoRoleHeaders', category: 'appearance',
+    description: 'Removes the role headers in the member list. We are all equal!',
+    settings: [],
+  },
+  {
+    id: 'declutter', name: 'Declutter', category: 'appearance',
+    description: 'Cleans up Discord by hiding the shop, Nitro, quests and other buttons you never use',
+    settings: [
+      { key: 'shop', label: 'Hide Shop and Nitro', type: 'bool', default: true },
+      { key: 'quests', label: 'Hide Quests', type: 'bool', default: true },
+      { key: 'discovery', label: 'Hide "Add a server" and "Discover" in the server list', type: 'bool', default: false },
+      { key: 'activeNow', label: 'Hide the "Active now" column on the friends page', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'hideChatButtons', name: 'HideChatButtons', category: 'appearance',
+    description: 'Choose which buttons the message box shows: gift, GIF, stickers, emoji, apps',
+    settings: [
+      { key: 'gift', label: 'Hide the gift button', type: 'bool', default: true },
+      { key: 'gif', label: 'Hide the GIF button', type: 'bool', default: false },
+      { key: 'sticker', label: 'Hide the sticker button', type: 'bool', default: true },
+      { key: 'emoji', label: 'Hide the emoji button', type: 'bool', default: false },
+      { key: 'apps', label: 'Hide the apps button', type: 'bool', default: true },
+    ],
+  },
+  {
+    id: 'snowfall', name: 'Snowfall', category: 'appearance',
+    description: 'Let it snow on Discord',
+    note: 'Light on the processor: it pauses while the window is hidden and stays off if your system asks for reduced motion.',
+    settings: [{ key: 'amount', label: 'Snow', type: 'select', default: 'normal', options: [{ value: 'light', label: 'Light' }, { value: 'normal', label: 'Normal' }, { value: 'blizzard', label: 'Blizzard' }] }],
+  },
+  {
+    id: 'betterNsfwTag', name: 'BetterNsfwTag', category: 'appearance',
+    description: 'Adds a more noticeable NSFW tag to age-restricted channels',
+    settings: [],
+  },
+  {
+    id: 'fontLoader', name: 'FontLoader', category: 'appearance',
+    description: 'Use any font installed on your computer for Discord\'s text and code',
+    note: 'Type the font name as your system shows it (for example Inter, Nunito or JetBrains Mono). Leave empty to keep Discord\'s.',
+    settings: [
+      { key: 'font', label: 'Text font', type: 'text', default: '', max: 60, placeholder: 'Inter' },
+      { key: 'code', label: 'Code font', type: 'text', default: '', max: 60, placeholder: 'JetBrains Mono' },
+    ],
+  },
+  {
+    id: 'serverCounter', name: 'ServerCounter', category: 'appearance',
+    description: 'Shows how many friends are online and how many servers you are in, under the home button',
+    settings: [
+      { key: 'friends', label: 'Online friends', type: 'bool', default: true },
+      { key: 'servers', label: 'Servers', type: 'bool', default: true },
+    ],
+  },
+  {
+    id: 'mediaPlaybackSpeed', name: 'MediaPlaybackSpeed', category: 'tools',
+    description: 'Plays videos, voice messages and audio in chat at the speed you choose',
+    settings: [{ key: 'speed', label: 'Speed', type: 'select', default: '1.25', options: [{ value: '0.75', label: '0.75×' }, { value: '1', label: '1×' }, { value: '1.25', label: '1.25×' }, { value: '1.5', label: '1.5×' }, { value: '2', label: '2×' }] }],
+  },
+  {
+    id: 'keyboardSounds', name: 'KeyboardSounds', category: 'tools',
+    description: 'Plays a soft key sound when you type in Discord',
+    note: 'Only you hear it. The sounds are made on the fly, no files are downloaded.',
+    settings: [
+      { key: 'style', label: 'Sound', type: 'select', default: 'mechanical', options: [{ value: 'mechanical', label: 'Mechanical' }, { value: 'typewriter', label: 'Typewriter' }, { value: 'soft', label: 'Soft' }] },
+      { key: 'volume', label: 'Volume', type: 'select', default: '40', options: [{ value: '20', label: 'Quiet' }, { value: '40', label: 'Normal' }, { value: '70', label: 'Loud' }] },
+    ],
+  },
+  {
+    id: 'keywordNotify', name: 'KeywordNotify', category: 'privacy',
+    description: 'Tells you when a message contains one of your keywords, in any channel you can see',
+    note: 'One word or phrase per line, or /regular expression/. Only while ZERO is running.',
+    settings: [
+      { key: 'keywords', label: 'Keywords', type: 'list', default: [], placeholder: 'giveaway' },
+      { key: 'bots', label: 'Also from bots', type: 'bool', default: false },
+      { key: 'desktop', label: 'Also as a desktop notification', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'friendNotifications', name: 'FriendNotifications', category: 'privacy',
+    description: 'Tells you when a friend comes online or goes offline',
+    note: 'Leave the list empty to follow every friend.',
+    settings: [
+      { key: 'online', label: 'When a friend comes online', type: 'bool', default: true },
+      { key: 'offline', label: 'When a friend goes offline', type: 'bool', default: false },
+      { key: 'only', label: 'Only these friends (username or ID)', type: 'list', default: [], placeholder: 'username' },
+      { key: 'desktop', label: 'Also as a desktop notification', type: 'bool', default: false },
+    ],
+  },
+  {
+    id: 'recentDmSwitcher', name: 'RecentDMSwitcher', category: 'tools',
+    description: 'Ctrl+Tab goes back to the DM you used before, like switching apps (Ctrl+Shift+Tab the other way)',
+    settings: [{ key: 'channels', label: 'Include server channels', type: 'bool', default: false }],
   },
 ];
 

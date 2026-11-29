@@ -9,8 +9,8 @@ import { overlayBounds, parseVoice } from '../src/main/voiceOverlay';
 import { mainPageCss, SIDE_PATH } from '../src/main/sidePanel';
 
 describe('plugin catalog', () => {
-  it('has 31 plugins, each in a known category, all off by default', () => {
-    expect(BUILTINS.length).toBe(31);
+  it('has 124 plugins, each in a known category, all off by default', () => {
+    expect(BUILTINS.length).toBe(124);
     for (const d of BUILTINS) expect(Object.keys(CATEGORIES)).toContain(d.category);
     expect(new Set(BUILTINS.map((d) => d.id)).size).toBe(BUILTINS.length);
     expect(Object.values(sanitizeBuiltins({})).every((b) => !b.enabled)).toBe(true);
