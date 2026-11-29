@@ -114,7 +114,8 @@ describe('theme operations (import/export/duplicate/rename/delete)', () => {
 describe('calls with a background', () => {
   it('the call area takes the theme color, and shows the background in an area that has one', () => {
     const plain = compileThemeCss(DEFAULT_THEME);
-    expect(plain).toContain('[class*=" callContainer_"]),:is([class^="wrapper_"],[class*=" wrapper_"]):has(> :is([class^="callContainer_"],[class*=" callContainer_"]))){background:var(--zero-bg)!important;}');
+    const callLine = plain.split('\n').find((l) => l.endsWith('{background:var(--zero-bg)!important;}') && l.includes('callContainer_'));
+    for (const c of ['callContainer_', 'participants_', ':has(> :is([class^="callContainer_"]']) expect(callLine).toContain(c);
     const t = validateTheme({ ...DEFAULT_THEME, id: 'bgt', backgrounds: [{ area: 'dm', kind: 'gradient', gradient: { from: '#112233', to: '#445566', angle: 90 }, enabled: true }] });
     const css = compileThemeCss(t);
     const line = css.split('\n').find((l) => l.startsWith('html html[data-zero-route="dm"]') || (l.includes('data-zero-route="dm"') && l.includes('{background:transparent!important;}')));
@@ -122,5 +123,7 @@ describe('calls with a background', () => {
     expect(line).toContain('callContainer_');
     expect(line).toContain('members_');
     expect(line).toContain('channelChatWrapper_');
+    // group calls paint .participants and .tileContainer black, member rows paint their own background
+    for (const c of ['participants_', 'tileContainer_', '[class^="member_"]']) expect(line).toContain(c);
   });
 });

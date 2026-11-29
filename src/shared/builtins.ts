@@ -7,7 +7,7 @@ export type SettingValue = string | boolean | string[];
 
 export type SettingDef =
   | { key: string; label: string; type: 'bool'; default: boolean }
-  | { key: string; label: string; type: 'text'; default: string; max: number; placeholder?: string }
+  | { key: string; label: string; type: 'text'; default: string; max: number; placeholder?: string; /** kept and checked, but set elsewhere (not shown in the form) */ hidden?: boolean }
   | { key: string; label: string; type: 'select'; default: string; options: { value: string; label: string }[] }
   | { key: string; label: string; type: 'list'; default: string[]; placeholder?: string };
 
@@ -283,11 +283,17 @@ export const BUILTINS: BuiltinDef[] = [
   {
     id: 'voiceOverlay', name: 'VoiceOverlay', category: 'voice',
     description: 'A small always-on-top list of who is in your call and who is talking, over your games.',
-    note: 'Shown only while you are in a call. Clicks go through it. Works over windowed and borderless games, not exclusive fullscreen.',
+    note: 'Shown only while you are in a call. Clicks go through it. Works over windowed and borderless games, not exclusive fullscreen. "Move the overlay" lets you drag it anywhere, and the style settings change its look.',
     settings: [
-      { key: 'corner', label: 'Position', type: 'select', default: 'tl', options: [{ value: 'tl', label: 'Top left' }, { value: 'tr', label: 'Top right' }, { value: 'bl', label: 'Bottom left' }, { value: 'br', label: 'Bottom right' }] },
+      { key: 'corner', label: 'Position', type: 'select', default: 'tl', options: [{ value: 'tl', label: 'Top left' }, { value: 'tr', label: 'Top right' }, { value: 'bl', label: 'Bottom left' }, { value: 'br', label: 'Bottom right' }, { value: 'custom', label: 'Where I moved it' }] },
+      { key: 'pos', label: 'Moved position', type: 'text', default: '', max: 24, hidden: true },
       { key: 'show', label: 'Show', type: 'select', default: 'all', options: [{ value: 'all', label: 'Everyone in the call' }, { value: 'speaking', label: 'Only who is talking' }] },
       { key: 'size', label: 'Size', type: 'select', default: 'normal', options: [{ value: 'small', label: 'Small' }, { value: 'normal', label: 'Normal' }, { value: 'large', label: 'Large' }] },
+      { key: 'style', label: 'Style', type: 'select', default: 'card', options: [{ value: 'card', label: 'Card' }, { value: 'pills', label: 'One bubble per person' }, { value: 'minimal', label: 'Text only' }] },
+      { key: 'bg', label: 'Background', type: 'select', default: 'dark', options: [{ value: 'dark', label: 'Dark' }, { value: 'black', label: 'Black' }, { value: 'theme', label: 'My ZERO theme' }, { value: 'light', label: 'Light' }] },
+      { key: 'opacity', label: 'Background opacity', type: 'select', default: '70', options: [{ value: '100', label: '100 %' }, { value: '85', label: '85 %' }, { value: '70', label: '70 %' }, { value: '50', label: '50 %' }, { value: '30', label: '30 %' }] },
+      { key: 'speak', label: 'Speaking color', type: 'select', default: 'green', options: [{ value: 'green', label: 'Green' }, { value: 'theme', label: 'My theme accent' }, { value: 'blue', label: 'Blue' }, { value: 'purple', label: 'Purple' }, { value: 'gold', label: 'Gold' }, { value: 'white', label: 'White' }] },
+      { key: 'channel', label: 'Show the channel name', type: 'bool', default: true },
     ],
   },
   {

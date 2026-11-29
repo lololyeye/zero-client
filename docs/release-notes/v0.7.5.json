@@ -1,0 +1,13 @@
+{
+  "summary": "Your background shows through group calls too, and VoiceOverlay can be moved anywhere and restyled.",
+  "changes": [
+    "VoiceOverlay: \"Move the overlay\" (in its settings) shows it with sample names; drag it anywhere on any screen, then click Done. It stays there, even on a second screen."
+  ],
+  "improvements": [
+    "VoiceOverlay style: a card, one bubble per person, or text only; dark, black, light or your ZERO theme background; background opacity; the color of who is talking (including your theme accent); and whether to show the channel name.",
+    "VoiceOverlay speaks French when Discord does."
+  ],
+  "fixes": [
+    "Group calls and DM calls: the area of the call above the chat and the member list on the right were still black with a background. Discord paints the participants area, each tile frame and each member row on its own; they now show your background as well. Without a background, the participants area now takes your theme color instead of pure black."
+  ]
+}

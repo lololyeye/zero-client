@@ -420,6 +420,15 @@ export const FR: Record<string, string> = {
   'Only these friends (username or ID)': 'Seulement ces amis (nom d’utilisateur ou ID)',
   'Ctrl+Tab goes back to the DM you used before, like switching apps (Ctrl+Shift+Tab the other way)': 'Ctrl+Tab revient au MP précédent, comme pour changer d’app (Ctrl+Maj+Tab dans l’autre sens)',
   'Include server channels': 'Inclure les salons de serveurs',
+  // voice overlay look and moving
+  'Where I moved it': 'Là où je l’ai déplacé', 'Card': 'Carte', 'One bubble per person': 'Une bulle par personne', 'Text only': 'Texte seul', 'Background': 'Fond',
+  'Black': 'Noir', 'My ZERO theme': 'Mon thème ZERO', 'Background opacity': 'Opacité du fond', 'Speaking color': 'Couleur quand on parle', 'Green': 'Vert',
+  'My theme accent': 'L’accent de mon thème', 'Blue': 'Bleu', 'Purple': 'Violet', 'Gold': 'Or', 'White': 'Blanc', 'Show the channel name': 'Afficher le nom du salon',
+  'Drag the overlay anywhere on your screens, then click Done on it.': 'Glissez l’overlay où vous voulez sur vos écrans, puis cliquez sur Terminé dessus.',
+  'Turn VoiceOverlay on to move it.': 'Activez VoiceOverlay pour le déplacer.', 'Move the overlay': 'Déplacer l’overlay',
+  'Drag the overlay, then click Done on it': 'Glissez l’overlay, puis cliquez sur Terminé dessus',
+  'Shown only while you are in a call. Clicks go through it. Works over windowed and borderless games, not exclusive fullscreen. "Move the overlay" lets you drag it anywhere, and the style settings change its look.':
+    'Affiché seulement en appel. Les clics passent au travers. Marche par-dessus les jeux fenêtrés et sans bordure, pas en plein écran exclusif. « Déplacer l’overlay » permet de le placer n’importe où, et les réglages de style changent son apparence.',
   // support reasons
   'Saved setups and the hardware encoding check work. Shares have no system sound: Electron captures it on Windows only.': 'Les configurations et la vérification de l’encodage matériel marchent. Les partages n’ont pas le son système : Electron ne le capture que sous Windows.',
   'Needs a desktop with compositing for transparency (Cinnamon, GNOME, KDE have it). On Wayland the overlay cannot be placed in a corner or kept above full-screen games.': 'Il faut un bureau avec composition pour la transparence (Cinnamon, GNOME, KDE l’ont). Sous Wayland l’overlay ne peut pas être placé dans un coin ni rester au-dessus des jeux en plein écran.',

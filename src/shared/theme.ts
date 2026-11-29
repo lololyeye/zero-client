@@ -306,7 +306,10 @@ export const DISCORD_ANCHORS: Anchors = {
   scope: '',
   // verified in Discord's stylesheets (2026-11): callContainer {background:var(--black)}, wrapper and channelChatWrapper
   // {background:var(--background-gradient-app-frame, base-lowest)}, members {background:var(--background-gradient-chat, ...)}
-  seeThrough: [cls('callContainer'), cls('channelChatWrapper'), `${cls('wrapper')}:has(> ${cls('callContainer')})`, cls('members'), cls('membersWrap')].join(','),
+  // verified in Discord's CSS (2026-11): .callContainer, .participants and .tileContainer paint var(--black) behind a call,
+  // .members and each .member row paint the members background
+  seeThrough: [cls('callContainer'), cls('participants'), cls('tileContainer'), cls('channelChatWrapper'), `${cls('wrapper')}:has(> ${cls('callContainer')})`,
+    cls('members'), cls('membersWrap'), cls('member')].join(','),
 };
 
 const r3 = (x: number) => String(Math.round(x * 1000) / 1000);
@@ -485,7 +488,7 @@ export function compileThemeCss(theme: Theme, opts: CompileOptions = {}): string
   out.push(`${a.serverRail}{background:var(--zero-sidebar)!important;}`);
   // Discord paints the call area pure black whatever the theme: it takes the theme's frame color instead
   // (transparent inside an area with a background, see backgroundCss).
-  if (a.seeThrough) out.push(`:is(${cls('callContainer')},${cls('wrapper')}:has(> ${cls('callContainer')})){background:var(--zero-bg)!important;}`);
+  if (a.seeThrough) out.push(`:is(${cls('callContainer')},${cls('participants')},${cls('wrapper')}:has(> ${cls('callContainer')})){background:var(--zero-bg)!important;}`);
   out.push(`${a.userPanel}{background:var(--zero-user-panel)!important;}`);
   out.push(`${a.channelTextArea}{background:var(--zero-input)!important;border-radius:var(--zero-radius-md)!important;}`);
   out.push(`${a.serverIcons}{mask:none!important;}${a.serverIcons} > *, ${a.serverIcons} img{border-radius:var(--zero-server-radius)!important;overflow:hidden;}`);

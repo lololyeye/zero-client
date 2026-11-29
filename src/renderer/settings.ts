@@ -793,7 +793,7 @@ const NEEDS_GAMES = new Set(['gameActivityToggle', 'autoDndWhilePlaying', 'ignor
 function builtinSettings(d: BuiltinDef) {
   const cur = { ...state.config.builtins[d.id]?.settings } as Record<string, SettingValue>;
   return modal<Record<string, SettingValue>>((close) => {
-    const fields = d.settings.map((f) => {
+    const fields = d.settings.filter((f) => !(f.type === 'text' && f.hidden)).map((f) => {
       let ctl: HTMLElement;
       if (f.type === 'bool') ctl = toggle(cur[f.key] === true, (v) => { cur[f.key] = v; }, f.label);
       else if (f.type === 'select') ctl = select(String(cur[f.key] ?? f.default), f.options.map((o) => [o.value, o.label] as [string, string]), (v) => { cur[f.key] = v; });
@@ -809,10 +809,24 @@ function builtinSettings(d: BuiltinDef) {
     });
     return {
       body: [h('h3', {}, d.name), h('p', { class: 'muted' }, d.description), d.note ? h('p', { class: 'muted small' }, d.note) : null,
-        supportOn(d.id, osOf()).reason ? h('p', { class: 'muted small' }, `On ${OS_NAME[osOf()]}: ${supportOn(d.id, osOf()).reason}`) : null, ...fields],
+        supportOn(d.id, osOf()).reason ? h('p', { class: 'muted small' }, `On ${OS_NAME[osOf()]}: ${supportOn(d.id, osOf()).reason}`) : null,
+        d.id === 'voiceOverlay' ? overlayMover(d, cur, () => close(null)) : null, ...fields],
       foot: d.settings.length ? [btn('Cancel', () => close(null), 'ghost'), btn('Save', () => close(cur), 'primary')] : [btn('Close', () => close(null), 'primary')],
     };
   }).then((v) => { if (v) return call('builtins:set', d.id, { settings: v }).then(() => toast(`${d.name} saved`)); });
+}
+
+/** VoiceOverlay: save the form, then show the overlay with sample names to drag it anywhere ("Done" in it saves the spot). */
+function overlayMover(d: BuiltinDef, cur: Record<string, SettingValue>, close: () => void) {
+  const on = state.config.builtins[d.id]?.enabled === true;
+  return h('div', { class: 'bp-field row-inline' },
+    h('span', {}, on ? 'Drag the overlay anywhere on your screens, then click Done on it.' : 'Turn VoiceOverlay on to move it.'),
+    on ? btn('Move the overlay', async () => {
+      await call('builtins:set', d.id, { settings: cur });
+      close();
+      await call('overlay:move');
+      toast('Drag the overlay, then click Done on it');
+    }, 'primary sm') : null);
 }
 
 // ---- Workspaces (WorkspaceProfiles plugin) ----

@@ -299,6 +299,12 @@ const voiceOverlay = createVoiceOverlay({
   preload: path.join(__dirname, '..', 'preload', 'voiceoverlay.js'),
   page: path.join(rendererDir(), 'voiceoverlay.html'),
   settings: () => (pluginOn('voiceOverlay') ? (config.builtins.voiceOverlay!.settings as unknown as OverlaySettings) : null),
+  theme: () => { const c = config.themes[config.activeThemeId]?.colors; return { background: c?.background, accent: c?.accent }; },
+  lang: () => discordLang ?? (app.getLocale().toLowerCase().startsWith('fr') ? 'fr' : 'en'),
+  savePos: (pos) => {
+    const def = BUILTINS.find((d) => d.id === 'voiceOverlay')!; const cur = config.builtins.voiceOverlay!;
+    commit({ ...config, builtins: { ...config.builtins, voiceOverlay: sanitizeBuiltin(def, { ...cur, settings: { ...cur.settings, corner: 'custom', pos } }) } });
+  },
 });
 const sidePanel = createSidePanel({
   window: () => discordWin,
@@ -707,6 +713,8 @@ function registerIpc() {
     lastVoice = now;
     voiceOverlay.update(detail);
   });
+  // VoiceOverlay "Done" button while moving it: accepted only from the overlay's own page (checked in voiceOverlay.ts)
+  ipcMain.on('overlay:done', (e) => voiceOverlay.done(e.sender));
   // MultiPanel: open a channel in the side panel ('' closes it, '?' asks what is open).
   ipcMain.on('zero:side', (e, p: unknown) => {
     if (!fromDiscord(e) || typeof p !== 'string') return;
@@ -717,7 +725,7 @@ function registerIpc() {
   ipcMain.on('zero:locale', (e, l: unknown) => {
     if (!fromDiscord(e) || typeof l !== 'string' || l.length > 20) return;
     const v = /^fr/i.test(l) ? 'fr' : 'en';
-    if (v !== discordLang) { discordLang = v; broadcast(); }
+    if (v !== discordLang) { discordLang = v; broadcast(); voiceOverlay.refresh(); }
   });
   ipcMain.on('zero:hintDone', (e) => { if (fromDiscord(e) && !config.general.introSeen) commit({ ...config, general: { ...config.general, introSeen: true } }, { broadcast: false }); });
 
@@ -851,6 +859,7 @@ function registerIpc() {
     commit({ ...config, builtins: { ...config.builtins, [id]: next } });
     if (patch.enabled !== undefined) log.info(`built-in plugin ${id} ${next.enabled ? 'on' : 'off'}`);
   });
+  handle('overlay:move', () => { if (!pluginOn('voiceOverlay')) throw new Error('VoiceOverlay is off'); voiceOverlay.startMoving(); });
   // Plugin modes (and their undo): turns a set of built-in plugins on, optionally every other one off. Settings stay.
   handle('builtins:apply', (ids: unknown, how: unknown) => {
     const next = applyPluginSet(config.builtins, ids, how === 'only' ? 'only' : 'add', PLATFORM);
